@@ -1,3 +1,13 @@
+import formatTitle from '@directus/format-title';
+import { isSystemCollection } from '@directus/system-data';
+import { Collection as CollectionRaw, DeepPartial, Field } from '@directus/types';
+import { getCollectionType } from '@directus/utils';
+import { isEqual, isNil, omit } from 'lodash-es';
+import { defineStore } from 'pinia';
+import { computed, shallowRef } from 'vue';
+import { useLicenseStore } from './license';
+import { useRelationsStore } from './relations';
+import { useAiToolsStore } from '@/ai/stores/use-ai-tools';
 import api from '@/api';
 import { COLLECTIONS_DENY_LIST } from '@/constants';
 import { i18n } from '@/lang';
@@ -6,17 +16,28 @@ import { flattenGroupedCollections } from '@/utils/flatten-grouped-collections';
 import { getLiteralInterpolatedTranslation } from '@/utils/get-literal-interpolated-translation';
 import { notify } from '@/utils/notify';
 import { unexpectedError } from '@/utils/unexpected-error';
-import formatTitle from '@directus/format-title';
-import { Collection as CollectionRaw, DeepPartial, Field } from '@directus/types';
-import { getCollectionType } from '@directus/utils';
-import { isEqual, isNil, omit } from 'lodash';
-import { defineStore } from 'pinia';
-import { computed, ref } from 'vue';
-import { useRelationsStore } from './relations';
-import { isSystemCollection } from '@directus/system-data';
 
 export const useCollectionsStore = defineStore('collectionsStore', () => {
-	const collections = ref<Collection[]>([]);
+	const toolsStore = useAiToolsStore();
+
+	toolsStore.onSystemToolResult(async (toolName) => {
+		if (toolName === 'collections') {
+			await hydrate();
+		}
+	});
+
+	// Every write replaces the array, so a shallow ref is enough and keeps collections as plain objects
+	const collections = shallowRef<Collection[]>([]);
+
+	const collectionsByKey = computed(() => {
+		const byKey = new Map<string, Collection>();
+
+		for (const collection of collections.value) {
+			if (!byKey.has(collection.collection)) byKey.set(collection.collection, collection);
+		}
+
+		return byKey;
+	});
 
 	const sortedCollections = computed(() => flattenGroupedCollections(collections.value));
 
@@ -114,21 +135,21 @@ export const useCollectionsStore = defineStore('collectionsStore', () => {
 								collection_names: {
 									[collection.collection]: getLiteralInterpolatedTranslation(translation),
 								},
-						  }
+							}
 						: {}),
 					...(singular
 						? {
 								collection_names_singular: {
 									[collection.collection]: getLiteralInterpolatedTranslation(singular),
 								},
-						  }
+							}
 						: {}),
 					...(plural
 						? {
 								collection_names_plural: {
 									[collection.collection]: getLiteralInterpolatedTranslation(plural),
 								},
-						  }
+							}
 						: {}),
 				});
 			}
@@ -150,7 +171,7 @@ export const useCollectionsStore = defineStore('collectionsStore', () => {
 	function translateCollections() {
 		collections.value = collections.value.map((collection) => {
 			if (i18n.global.te(`collection_names.${collection.collection}`)) {
-				collection.name = i18n.global.t(`collection_names.${collection.collection}`);
+				return { ...collection, name: i18n.global.t(`collection_names.${collection.collection}`) };
 			}
 
 			return collection;
@@ -200,10 +221,11 @@ export const useCollectionsStore = defineStore('collectionsStore', () => {
 
 	async function deleteCollection(collection: string) {
 		const relationsStore = useRelationsStore();
+		const licenseStore = useLicenseStore();
 
 		try {
 			await api.delete(`/collections/${collection}`);
-			await Promise.all([hydrate(), relationsStore.hydrate()]);
+			await Promise.all([hydrate(), relationsStore.hydrate(), licenseStore.hydrate()]);
 
 			notify({
 				title: i18n.global.t('delete_collection_success'),
@@ -214,6 +236,6 @@ export const useCollectionsStore = defineStore('collectionsStore', () => {
 	}
 
 	function getCollection(collectionKey: string): Collection | null {
-		return collections.value.find((collection) => collection.collection === collectionKey) || null;
+		return collectionsByKey.value.get(collectionKey) ?? null;
 	}
 });

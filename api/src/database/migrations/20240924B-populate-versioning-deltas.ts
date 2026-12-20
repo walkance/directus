@@ -4,13 +4,11 @@ import { assign } from 'lodash-es';
 
 export async function up(knex: Knex): Promise<void> {
 	const rowsLimit = 50;
-	let hasMore = true;
 
-	while (hasMore) {
+	while (true) {
 		const missingDeltaVersions = await knex.select('id').from('directus_versions').whereNull('delta').limit(rowsLimit);
 
 		if (missingDeltaVersions.length === 0) {
-			hasMore = false;
 			break;
 		}
 
@@ -23,7 +21,7 @@ export async function up(knex: Knex): Promise<void> {
 					.orderBy('id');
 
 				const deltas = revisions.map((revision) =>
-					typeof revision.delta === 'string' ? parseJSON(revision.delta) : revision.delta ?? {},
+					typeof revision.delta === 'string' ? parseJSON(revision.delta) : (revision.delta ?? {}),
 				);
 
 				const consolidatedDelta = assign({}, ...deltas);

@@ -1,5 +1,6 @@
 import { ForbiddenError } from '@directus/errors';
-import type { Accountability, SchemaOverview } from '@directus/types';
+import { SchemaBuilder } from '@directus/schema-builder';
+import type { Accountability } from '@directus/types';
 import { beforeEach, expect, test, vi } from 'vitest';
 import type { AST } from '../../../types/ast.js';
 import { fetchPermissions } from '../../lib/fetch-permissions.js';
@@ -26,8 +27,13 @@ beforeEach(() => {
 });
 
 test('Returns AST unmodified if accountability is null', async () => {
+	const schema = new SchemaBuilder()
+		.collection('test-collection', (c) => {
+			c.field('id').id();
+		})
+		.build();
+
 	const ast = { type: 'root', name: 'test-collection', children: [] } as unknown as AST;
-	const schema = { collections: { 'test-collection': {} } as unknown as SchemaOverview } as unknown as SchemaOverview;
 	const accountability = null;
 
 	const output = await processAst({ action: 'read', accountability, ast }, { schema } as Context);
@@ -36,8 +42,13 @@ test('Returns AST unmodified if accountability is null', async () => {
 });
 
 test('Returns AST unmodified and unverified is current user is admin', async () => {
+	const schema = new SchemaBuilder()
+		.collection('test-collection', (c) => {
+			c.field('id').id();
+		})
+		.build();
+
 	const ast = { type: 'root', name: 'test-collection', children: [] } as unknown as AST;
-	const schema = { collections: { 'test-collection': {} } as unknown as SchemaOverview } as unknown as SchemaOverview;
 	const accountability = { user: null, roles: [], admin: true } as unknown as Accountability;
 
 	const output = await processAst({ accountability, action: 'read', ast }, { schema } as Context);
@@ -47,7 +58,7 @@ test('Returns AST unmodified and unverified is current user is admin', async () 
 
 test('Validates all paths existence in AST if accountability is null', async () => {
 	const ast = { type: 'root', name: 'test-collection', children: [] } as unknown as AST;
-	const schema = { collections: {} } as unknown as SchemaOverview;
+	const schema = new SchemaBuilder().build();
 	const accountability = null;
 
 	await expect(async () =>
@@ -57,7 +68,7 @@ test('Validates all paths existence in AST if accountability is null', async () 
 
 test('Validates all paths existence in AST if current user is admin', async () => {
 	const ast = { type: 'root', name: 'test-collection', children: [] } as unknown as AST;
-	const schema = { collections: {} } as unknown as SchemaOverview;
+	const schema = new SchemaBuilder().build();
 	const accountability = { admin: true } as unknown as Accountability;
 
 	await expect(async () =>
@@ -66,8 +77,13 @@ test('Validates all paths existence in AST if current user is admin', async () =
 });
 
 test('Validates all paths in AST and throws if no permissions match', async () => {
+	const schema = new SchemaBuilder()
+		.collection('test-collection', (c) => {
+			c.field('id').id();
+		})
+		.build();
+
 	const ast = { type: 'root', name: 'test-collection', children: [] } as unknown as AST;
-	const schema = { collections: { 'test-collection': {} } as unknown as SchemaOverview } as unknown as SchemaOverview;
 	const accountability = { user: null, roles: [] } as unknown as Accountability;
 
 	vi.mocked(fetchPolicies).mockResolvedValue(['test-policy-1']);
@@ -102,15 +118,11 @@ test('Injects permission cases for the provided AST', async () => {
 		],
 	} as unknown as AST;
 
-	const schema = {
-		collections: {
-			'test-collection': {
-				fields: {
-					'test-field-a': {},
-				},
-			},
-		},
-	} as unknown as SchemaOverview;
+	const schema = new SchemaBuilder()
+		.collection('test-collection', (c) => {
+			c.field('test-field-a').id();
+		})
+		.build();
 
 	const accountability = { user: null, roles: [] } as unknown as Accountability;
 
@@ -149,4 +161,98 @@ test('Injects permission cases for the provided AST', async () => {
 			},
 		],
 	});
+});
+
+test('Rejects a nested collection that is inactive', async () => {
+	const schema = new SchemaBuilder()
+		.collection('articles', (c) => {
+			c.field('id').id();
+			c.field('author').m2o('authors');
+		})
+		.collection('authors', (c) => {
+			c.field('id').id();
+		})
+		.options({ status: 'inactive' })
+		.build();
+
+	const ast = {
+		type: 'root',
+		name: 'articles',
+		children: [
+			{
+				type: 'm2o',
+				name: 'authors',
+				fieldKey: 'author',
+				relation: { collection: 'articles', field: 'author', related_collection: 'authors' },
+				children: [{ type: 'field', fieldKey: 'id', name: 'id' }],
+			},
+		],
+	} as unknown as AST;
+
+	const accountability = { user: null, roles: [], admin: true } as unknown as Accountability;
+
+	await expect(processAst({ ast, action: 'read', accountability }, { schema } as Context)).rejects.toMatchObject({
+		code: 'COLLECTION_INACTIVE',
+		extensions: { collection: 'authors' },
+	});
+});
+
+test('Rejects an inactive collection reached through a filter rather than a field', async () => {
+	const schema = new SchemaBuilder()
+		.collection('articles', (c) => {
+			c.field('id').id();
+			c.field('author').m2o('authors');
+		})
+		.collection('authors', (c) => {
+			c.field('id').id();
+		})
+		.options({ status: 'inactive' })
+		.build();
+
+	const ast = {
+		type: 'root',
+		name: 'articles',
+		children: [{ type: 'field', fieldKey: 'id', name: 'id' }],
+		query: { filter: { author: { id: { _eq: 1 } } } },
+	} as unknown as AST;
+
+	const accountability = { user: null, roles: [], admin: true } as unknown as Accountability;
+
+	await expect(processAst({ ast, action: 'read', accountability }, { schema } as Context)).rejects.toMatchObject({
+		code: 'COLLECTION_INACTIVE',
+	});
+});
+
+test('Leaves an AST alone when every collection it touches is active', async () => {
+	const schema = new SchemaBuilder()
+		.collection('articles', (c) => {
+			c.field('id').id();
+			c.field('author').m2o('authors');
+		})
+		.collection('authors', (c) => {
+			c.field('id').id();
+		})
+		.collection('unrelated', (c) => {
+			c.field('id').id();
+		})
+		.options({ status: 'inactive' })
+		.build();
+
+	const ast = {
+		type: 'root',
+		name: 'articles',
+		children: [
+			{
+				type: 'm2o',
+				name: 'authors',
+				fieldKey: 'author',
+				relation: { collection: 'articles', field: 'author', related_collection: 'authors' },
+				children: [{ type: 'field', fieldKey: 'id', name: 'id' }],
+			},
+		],
+	} as unknown as AST;
+
+	const accountability = { user: null, roles: [], admin: true } as unknown as Accountability;
+
+	await expect(processAst({ ast, action: 'read', accountability }, { schema } as Context)).resolves.toBeDefined();
 });

@@ -1,146 +1,127 @@
+import { DeepPartial, Relation } from '@directus/types';
+import { getRelations, getRelationType } from '@directus/utils';
+import { isEqual } from 'lodash-es';
+import { defineStore } from 'pinia';
+import { computed, shallowRef } from 'vue';
+import { useAiToolsStore } from '@/ai/stores/use-ai-tools';
 import api from '@/api';
 import { useFieldsStore } from '@/stores/fields';
-import { Relation, DeepPartial } from '@directus/types';
-import { getRelationType } from '@directus/utils';
-import { isEqual } from 'lodash';
-import { defineStore } from 'pinia';
+import { groupIntoMap } from '@/utils/group-into-map';
 
-export const useRelationsStore = defineStore({
-	id: 'relationsStore',
-	state: () => ({
-		relations: [] as Relation[],
-	}),
-	actions: {
-		async hydrate() {
-			const response = await api.get(`/relations`);
-			this.relations = response.data.data;
-		},
-		async dehydrate() {
-			this.$reset();
-		},
-		getRelationsForCollection(collection: string) {
-			return this.relations.filter((relation) => {
-				return relation.collection === collection || relation.related_collection === collection;
-			});
-		},
-		async upsertRelation(collection: string, field: string, values: DeepPartial<Relation>) {
-			const existing = this.getRelationForField(collection, field);
+export const useRelationsStore = defineStore('relations', () => {
+	const toolsStore = useAiToolsStore();
 
-			if (existing) {
-				if (isEqual(existing, values)) return;
+	toolsStore.onSystemToolResult(async (toolName) => {
+		if (toolName === 'relations') {
+			await hydrate();
+		}
+	});
 
-				const updatedRelationResponse = await api.patch<{ data: Relation }>(
-					`/relations/${collection}/${field}`,
-					values,
-				);
+	// Every write replaces the array, so a shallow ref is enough and keeps relations as plain objects
+	const relations = shallowRef<Relation[]>([]);
 
-				this.relations = this.relations.map((relation) => {
-					if (relation.collection === collection && relation.field === field) {
-						return updatedRelationResponse.data.data;
-					}
+	// Relations keyed by both their many (collection) and one (related_collection) side
+	const relationsByCollection = computed(() =>
+		groupIntoMap(relations.value, (relation) =>
+			relation.related_collection ? [relation.collection, relation.related_collection] : relation.collection,
+		),
+	);
 
-					return relation;
-				});
-			} else {
-				const createdRelationResponse = await api.post<{ data: Relation }>(`/relations`, values);
+	const hydrate = async () => {
+		const response = await api.get(`/relations`);
+		relations.value = response.data.data;
+	};
 
-				this.relations = [...this.relations, createdRelationResponse.data.data];
-			}
-		},
-		/**
-		 * Retrieve all relation rows that apply to the current field. Regardless of relational direction
-		 */
-		getRelationsForField(collection: string, field: string): Relation[] {
-			const fieldsStore = useFieldsStore();
-			const fieldInfo = fieldsStore.getField(collection, field);
+	const dehydrate = () => {
+		relations.value = [];
+	};
 
-			if (!fieldInfo) return [];
+	const getRelationsForCollection = (collection: string) => {
+		// Copy so callers can mutate the result without touching the cached array
+		return [...(relationsByCollection.value.get(collection) ?? [])];
+	};
 
-			const relations: Relation[] = this.getRelationsForCollection(collection).filter((relation: Relation) => {
-				return (
-					(relation.collection === collection && relation.field === field) ||
-					(relation.related_collection === collection && relation.meta?.one_field === field)
-				);
-			});
+	const upsertRelation = async (collection: string, field: string, values: DeepPartial<Relation>) => {
+		const existing = getRelationForField(collection, field);
 
-			if (relations.length > 0) {
-				const firstRelation = relations[0] as Relation;
+		if (existing) {
+			if (isEqual(existing, values)) return;
 
-				const isM2M = firstRelation.meta?.junction_field !== null;
+			const updatedRelationResponse = await api.patch<{ data: Relation }>(`/relations/${collection}/${field}`, values);
 
-				// If the relation matching the field has a junction field, it's a m2m. In that case,
-				// we also want to return the secondary relationship (from the jt to the related)
-				// so any ui elements (interfaces) can utilize the full relationship
-				if (isM2M) {
-					const secondaryRelation = this.relations.find((relation) => {
-						return (
-							relation.collection === firstRelation.collection &&
-							relation.field === firstRelation.meta?.junction_field &&
-							relation.meta?.junction_field === firstRelation.field
-						);
-					});
-
-					if (secondaryRelation) relations.push(secondaryRelation);
+			relations.value = relations.value.map((relation) => {
+				if (relation.collection === collection && relation.field === field) {
+					return updatedRelationResponse.data.data;
 				}
-			}
 
-			return relations;
-		},
-		/**
-		 * Retrieve the passed fields relationship. This is only the current m2o foreign key relationship
-		 */
-		getRelationForField(collection: string, field: string): Relation | null {
-			const fieldsStore = useFieldsStore();
-			const fieldInfo = fieldsStore.getField(collection, field);
-
-			if (!fieldInfo) return null;
-
-			const relations: Relation[] = this.getRelationsForCollection(collection).filter((relation: Relation) => {
-				return (
-					(relation.collection === collection && relation.field === field) ||
-					(relation.related_collection === collection && relation.meta?.one_field === field)
-				);
+				return relation;
 			});
+		} else {
+			const createdRelationResponse = await api.post<{ data: Relation }>(`/relations`, values);
 
-			return relations.find((relation) => relation.collection === collection && relation.field === field) || null;
-		},
-		/**
-		 * Get a list of all relation types the path is made of
-		 * @param collection The starting collection
-		 * @param path The path to digest
-		 * @returns An array of types of the relations
-		 */
-		getRelationTypes(collection: string, path: string): ('m2a' | 'o2m' | 'm2o')[] {
-			if (!path.includes('.')) return [];
+			relations.value = [...relations.value, createdRelationResponse.data.data];
+		}
+	};
 
-			const parts = path.split('.') as [string] & string[];
+	/**
+	 * Retrieve all relation rows that apply to the current field. Regardless of relational direction
+	 */
+	const getRelationsForField = (collection: string, field: string): Relation[] => {
+		const fieldsStore = useFieldsStore();
+		const fieldInfo = fieldsStore.getField(collection, field);
 
-			const currentField = parts[0].includes(':') ? (parts[0].split(':')[0] as string) : parts[0];
+		if (!fieldInfo) return [];
 
-			const relation = this.getRelationsForField(collection, currentField).find(
-				(relation) => relation.collection === collection || relation.related_collection === collection,
-			);
+		const scopedRelations = getRelations(relationsByCollection.value.get(collection) ?? [], collection, field);
 
-			if (!relation) return [];
+		if (scopedRelations.length > 0) {
+			const firstRelation = scopedRelations[0] as Relation;
 
-			const type = getRelationType({
-				collection: collection,
-				field: currentField,
-				relation,
-			});
+			const isM2M = firstRelation.meta?.junction_field !== null;
 
-			switch (type) {
-				case 'o2m':
-					return ['o2m', ...this.getRelationTypes(relation.collection, parts.slice(1).join('.'))];
-				case 'm2o':
-					if (!relation.related_collection) return [];
-					return ['m2o', ...this.getRelationTypes(relation.related_collection, parts.slice(1).join('.'))];
-				case 'm2a':
-					if (!relation.meta?.one_allowed_collections) return ['m2a'];
-					return ['m2a', ...this.getRelationTypes(parts[0].split(':')[1] as string, parts.slice(1).join('.'))];
+			// If the relation matching the field has a junction field, it's a m2m. In that case,
+			// we also want to return the secondary relationship (from the jt to the related)
+			// so any ui elements (interfaces) can utilize the full relationship
+			if (isM2M) {
+				const secondaryRelation = relationsByCollection.value.get(firstRelation.collection)?.find((relation) => {
+					return (
+						relation.collection === firstRelation.collection &&
+						relation.field === firstRelation.meta?.junction_field &&
+						relation.meta?.junction_field === firstRelation.field
+					);
+				});
+
+				if (secondaryRelation) scopedRelations.push(secondaryRelation);
 			}
+		}
 
-			return [];
-		},
-	},
+		return scopedRelations;
+	};
+
+	/**
+	 * Retrieve the passed fields relationship. This is only the current m2o foreign key relationship
+	 */
+	const getRelationForField = (collection: string, field: string): Relation | null => {
+		const fieldsStore = useFieldsStore();
+		const fieldInfo = fieldsStore.getField(collection, field);
+
+		if (!fieldInfo) return null;
+
+		return (
+			relationsByCollection.value
+				.get(collection)
+				?.find((relation) => relation.collection === collection && relation.field === field) ?? null
+		);
+	};
+
+	return {
+		relations,
+		hydrate,
+		dehydrate,
+		getRelationsForCollection,
+		upsertRelation,
+		getRelationForField,
+		getRelationsForField,
+		getRelationType,
+	};
 });

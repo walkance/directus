@@ -1,13 +1,16 @@
-import type { ChunkedUploadContext, ReadOptions, TusDriver } from '@directus/storage';
-import { normalizePath } from '@directus/utils';
 import { Blob, Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { extname, join, parse } from 'node:path';
 import { Readable } from 'node:stream';
+import type { TusDriver } from '@directus/storage';
+import type { ChunkedUploadContext, ReadOptions } from '@directus/types';
+import { normalizePath } from '@directus/utils';
 import PQueue from 'p-queue';
 import type { RequestInit } from 'undici';
-import { FormData, fetch } from 'undici';
+import { fetch, FormData } from 'undici';
 import { IMAGE_EXTENSIONS, MINIMUM_CHUNK_SIZE, VIDEO_EXTENSIONS } from './constants.js';
+import { toFormUrlEncoded } from './utils/to-form-url-encoded.js';
+import { toSignatureString } from './utils/to-signature-string.js';
 
 export type DriverCloudinaryConfig = {
 	root?: string;
@@ -45,16 +48,6 @@ export class DriverCloudinary implements TusDriver {
 		return normalizePath(join(this.root, filepath), { removeLeading: true });
 	}
 
-	private toFormUrlEncoded(obj: Record<string, string>, options?: { sort: boolean }) {
-		let entries = Object.entries(obj);
-
-		if (options?.sort) {
-			entries = entries.sort(([keyA], [keyB]) => keyA.localeCompare(keyB));
-		}
-
-		return decodeURIComponent(new URLSearchParams(entries).toString());
-	}
-
 	/**
 	 * Generate the Cloudinary sha256 signature for the given payload
 	 * @see https://cloudinary.com/documentation/signatures
@@ -66,7 +59,7 @@ export class DriverCloudinary implements TusDriver {
 			Object.entries(payload).filter(([key]) => denylist.includes(key) === false),
 		);
 
-		const signaturePayloadString = this.toFormUrlEncoded(signaturePayload, { sort: true });
+		const signaturePayloadString = toSignatureString(signaturePayload);
 
 		return createHash('sha256')
 			.update(signaturePayloadString + this.apiSecret)
@@ -128,7 +121,7 @@ export class DriverCloudinary implements TusDriver {
 		return `Basic ${base64}`;
 	}
 
-	async read(filepath: string, options?: ReadOptions) {
+	async read(filepath: string, options?: ReadOptions): Promise<Readable> {
 		const { range, version } = options ?? {};
 
 		const resourceType = this.getResourceType(filepath);
@@ -154,20 +147,23 @@ export class DriverCloudinary implements TusDriver {
 		const response = await fetch(url, requestInit);
 
 		if (response.status >= 400 || !response.body) {
+			// An unread body holds its connection open
+			await response.body?.cancel();
+
 			throw new Error(`No stream returned for file "${filepath}"`);
 		}
 
 		return Readable.fromWeb(response.body);
 	}
 
-	async stat(filepath: string) {
+	private async requestResource(filepath: string) {
 		const fullPath = this.fullPath(filepath);
 		const resourceType = this.getResourceType(fullPath);
 		const publicId = this.getPublicId(fullPath);
 		const folder = this.getFolderPath(fullPath);
 
 		const parameters = {
-			public_id: join(folder, publicId),
+			public_id: normalizePath(join(folder, publicId), { removeLeading: true }),
 			type: 'upload',
 			api_key: this.apiKey,
 			timestamp: this.getTimestamp(),
@@ -175,22 +171,32 @@ export class DriverCloudinary implements TusDriver {
 
 		const signature = this.getFullSignature(parameters);
 
-		const body = this.toFormUrlEncoded({
+		const body = toFormUrlEncoded({
 			signature,
 			...parameters,
 		});
 
 		const url = `https://api.cloudinary.com/v1_1/${this.cloudName}/${resourceType}/explicit`;
 
-		const response = await fetch(url, {
+		return await fetch(url, {
 			method: 'POST',
 			headers: {
 				'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
 			},
 			body,
 		});
+	}
+
+	async stat(filepath: string): Promise<{
+		size: number;
+		modified: Date;
+	}> {
+		const response = await this.requestResource(filepath);
 
 		if (response.status >= 400) {
+			// An unread body holds its connection open
+			await response.body?.cancel();
+
 			throw new Error(`No stat returned for file "${filepath}"`);
 		}
 
@@ -198,16 +204,22 @@ export class DriverCloudinary implements TusDriver {
 		return { size: bytes, modified: new Date(created_at) };
 	}
 
-	async exists(filepath: string) {
-		try {
-			await this.stat(filepath);
-			return true;
-		} catch {
-			return false;
+	async exists(filepath: string): Promise<boolean> {
+		const response = await this.requestResource(filepath);
+
+		// Nothing here reads the body, and an unread body holds its connection open
+		await response.body?.cancel();
+
+		if (response.status === 404) return false;
+
+		if (response.status >= 400) {
+			throw new Error(`Couldn't check whether file "${filepath}" exists (${response.status})`);
 		}
+
+		return true;
 	}
 
-	async move(src: string, dest: string) {
+	async move(src: string, dest: string): Promise<void> {
 		const fullSrc = this.fullPath(src);
 		const fullDest = this.fullPath(dest);
 		const srcPublicId = this.getPublicId(fullSrc);
@@ -228,7 +240,7 @@ export class DriverCloudinary implements TusDriver {
 
 		const signature = this.getFullSignature(parameters);
 
-		const body = this.toFormUrlEncoded({
+		const body = toFormUrlEncoded({
 			...parameters,
 			signature,
 		});
@@ -247,12 +259,12 @@ export class DriverCloudinary implements TusDriver {
 		}
 	}
 
-	async copy(src: string, dest: string) {
+	async copy(src: string, dest: string): Promise<void> {
 		const stream = await this.read(src);
 		await this.write(dest, stream);
 	}
 
-	async write(filepath: string, content: Readable) {
+	async write(filepath: string, content: Readable): Promise<void> {
 		const fullPath = this.fullPath(filepath);
 		const resourceType = this.getResourceType(fullPath);
 		const folderPath = this.getFolderPath(fullPath);
@@ -267,7 +279,7 @@ export class DriverCloudinary implements TusDriver {
 				? {
 						asset_folder: folderPath,
 						use_asset_folder_as_public_id_prefix: 'true',
-				  }
+					}
 				: {}),
 		};
 
@@ -385,7 +397,7 @@ export class DriverCloudinary implements TusDriver {
 		}
 	}
 
-	async delete(filepath: string) {
+	async delete(filepath: string): Promise<void> {
 		const fullPath = this.fullPath(filepath);
 		const resourceType = this.getResourceType(fullPath);
 		const publicId = this.getPublicId(fullPath);
@@ -396,14 +408,14 @@ export class DriverCloudinary implements TusDriver {
 			timestamp: this.getTimestamp(),
 			api_key: this.apiKey,
 			resource_type: resourceType,
-			public_id: join(folderPath, publicId),
+			public_id: normalizePath(join(folderPath, publicId), { removeLeading: true }),
 		};
 
 		const signature = this.getFullSignature(parameters);
 
 		await fetch(url, {
 			method: 'POST',
-			body: this.toFormUrlEncoded({
+			body: toFormUrlEncoded({
 				...parameters,
 				signature,
 			}),
@@ -413,7 +425,7 @@ export class DriverCloudinary implements TusDriver {
 		});
 	}
 
-	async *list(prefix = '') {
+	async *list(prefix = ''): AsyncGenerator<string, void, unknown> {
 		const fullPath = this.fullPath(prefix);
 
 		let nextCursor = '';
@@ -454,17 +466,22 @@ export class DriverCloudinary implements TusDriver {
 		} while (nextCursor);
 	}
 
-	get tusExtensions() {
+	get tusExtensions(): string[] {
 		return ['creation', 'termination', 'expiration'];
 	}
 
-	async createChunkedUpload(_filepath: string, context: ChunkedUploadContext) {
+	async createChunkedUpload(_filepath: string, context: ChunkedUploadContext): Promise<ChunkedUploadContext> {
 		context.metadata!['timestamp'] = this.getTimestamp();
 
 		return context;
 	}
 
-	async writeChunk(filepath: string, content: Readable, offset: number, context: ChunkedUploadContext) {
+	async writeChunk(
+		filepath: string,
+		content: Readable,
+		offset: number,
+		context: ChunkedUploadContext,
+	): Promise<number> {
 		const fullPath = this.fullPath(filepath);
 		const folderPath = this.getFolderPath(fullPath);
 		const resourceType = this.getResourceType(filepath);
@@ -479,7 +496,7 @@ export class DriverCloudinary implements TusDriver {
 				? {
 						asset_folder: folderPath,
 						use_asset_folder_as_public_id_prefix: 'true',
-				  }
+					}
 				: {}),
 		};
 
@@ -508,9 +525,9 @@ export class DriverCloudinary implements TusDriver {
 		return bytesUploaded;
 	}
 
-	async finishChunkedUpload(_filepath: string, _context: ChunkedUploadContext) {}
+	async finishChunkedUpload(_filepath: string, _context: ChunkedUploadContext): Promise<void> {}
 
-	async deleteChunkedUpload(filepath: string, _context: ChunkedUploadContext) {
+	async deleteChunkedUpload(filepath: string, _context: ChunkedUploadContext): Promise<void> {
 		await this.delete(filepath);
 	}
 }

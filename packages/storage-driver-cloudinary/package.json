@@ -1,15 +1,15 @@
 {
 	"name": "@directus/storage-driver-cloudinary",
-	"version": "12.0.0",
+	"version": "14.0.6",
 	"description": "Cloudinary file storage abstraction for `@directus/storage`",
-	"homepage": "https://directus.io",
+	"homepage": "https://directus.com",
 	"repository": {
 		"type": "git",
 		"url": "https://github.com/directus/directus.git",
 		"directory": "packages/storage-driver-cloudinary"
 	},
 	"funding": "https://github.com/directus/directus?sponsor=1",
-	"license": "BUSL-1.1",
+	"license": "SEE LICENSE IN license",
 	"author": "Rijk van Zanten <rijkvanzanten@me.com>",
 	"type": "module",
 	"exports": {
@@ -21,22 +21,24 @@
 		"dist"
 	],
 	"scripts": {
-		"build": "tsup src/index.ts --format=esm --dts",
-		"dev": "tsup src/index.ts --format=esm --dts --watch",
-		"test": "vitest --watch=false"
+		"build": "tsdown src/index.ts --dts",
+		"dev": "tsdown src/index.ts --dts --watch",
+		"test": "vitest run",
+		"test:coverage": "vitest run --coverage"
 	},
 	"dependencies": {
 		"@directus/storage": "workspace:*",
 		"@directus/utils": "workspace:*",
-		"p-queue": "8.0.1",
-		"undici": "7.2.1"
+		"p-queue": "catalog:",
+		"undici": "catalog:"
 	},
 	"devDependencies": {
-		"@directus/tsconfig": "3.0.0",
-		"@ngneat/falso": "7.3.0",
-		"@vitest/coverage-v8": "2.1.8",
-		"tsup": "8.3.5",
-		"typescript": "5.7.3",
-		"vitest": "2.1.8"
+		"@directus/tsconfig": "catalog:",
+		"@directus/types": "workspace:*",
+		"@ngneat/falso": "catalog:",
+		"@vitest/coverage-v8": "catalog:",
+		"tsdown": "catalog:",
+		"typescript": "catalog:",
+		"vitest": "catalog:"
 	}
 }

@@ -1,28 +1,33 @@
-import { fetchRolesTree } from '../permissions/lib/fetch-roles-tree.js';
-import { fetchGlobalAccess } from '../permissions/modules/fetch-global-access/fetch-global-access.js';
+import { performance } from 'perf_hooks';
 import { Action } from '@directus/constants';
 import { useEnv } from '@directus/env';
 import {
 	InvalidCredentialsError,
 	InvalidOtpError,
+	ResourceRestrictedError,
 	ServiceUnavailableError,
 	UserSuspendedError,
 } from '@directus/errors';
-import type { Accountability, SchemaOverview } from '@directus/types';
+import type { AbstractServiceOptions, Accountability, LoginResult, SchemaOverview } from '@directus/types';
 import jwt from 'jsonwebtoken';
 import type { Knex } from 'knex';
 import { clone, cloneDeep } from 'lodash-es';
-import { performance } from 'perf_hooks';
 import { getAuthProvider } from '../auth.js';
 import { DEFAULT_AUTH_PROVIDER } from '../constants.js';
 import getDatabase from '../database/index.js';
 import emitter from '../emitter.js';
-import { RateLimiterRes, createRateLimiter } from '../rate-limiter.js';
-import type { AbstractServiceOptions, DirectusTokenPayload, LoginResult, Session, User } from '../types/index.js';
-import { getMilliseconds } from '../utils/get-milliseconds.js';
+import { getEntitlementManager } from '../license/index.js';
+import { getLicenseManager } from '../license/manager.js';
+import { fetchRolesTree } from '../permissions/lib/fetch-roles-tree.js';
+import { fetchAccountabilityPolicyGlobals } from '../permissions/modules/fetch-accountability-policy-globals/fetch-accountability-policy-globals.js';
+import { fetchGlobalAccess } from '../permissions/modules/fetch-global-access/fetch-global-access.js';
+import { createRateLimiter, RateLimiterRes } from '../rate-limiter.js';
+import type { DirectusTokenPayload, Session, User } from '../types/index.js';
 import { getSecret } from '../utils/get-secret.js';
 import { stall } from '../utils/stall.js';
 import { ActivityService } from './activity.js';
+import { PayloadService } from './payload.js';
+import { RevisionsService } from './revisions.js';
 import { SettingsService } from './settings.js';
 import { TFAService } from './tfa.js';
 
@@ -59,34 +64,48 @@ export class AuthenticationService {
 	): Promise<LoginResult> {
 		const { nanoid } = await import('nanoid');
 
-		const STALL_TIME = env['LOGIN_STALL_TIME'] as number;
+		const STALL_TIME = env.LOGIN_STALL_TIME;
 		const timeStart = performance.now();
 
 		const provider = getAuthProvider(providerName);
+
+		const emitStatus = (
+			status: 'fail' | 'success',
+			loginPayload: any,
+			loginUser: User | undefined,
+			error?: unknown,
+		) => {
+			emitter.emitAction(
+				'auth.login',
+				{
+					payload: loginPayload,
+					status,
+					user: loginUser?.id,
+					provider: providerName,
+					error,
+				},
+				{
+					database: this.knex,
+					schema: this.schema,
+					accountability: this.accountability,
+				},
+			);
+		};
 
 		let userId;
 
 		try {
 			userId = await provider.getUserID(cloneDeep(payload));
 		} catch (err) {
+			emitStatus('fail', payload, undefined, err);
 			await stall(STALL_TIME, timeStart);
 			throw err;
 		}
 
 		const user = await this.knex
-			.select<User & { tfa_secret: string | null }>(
-				'id',
-				'first_name',
-				'last_name',
-				'email',
-				'password',
-				'status',
-				'role',
-				'tfa_secret',
-				'provider',
-				'external_identifier',
-				'auth_data',
-			)
+			.select<
+				User & { tfa_secret: string | null }
+			>('id', 'first_name', 'last_name', 'email', 'password', 'status', 'role', 'tfa_secret', 'provider', 'external_identifier', 'auth_data')
 			.from('directus_users')
 			.where('id', userId)
 			.first();
@@ -106,27 +125,11 @@ export class AuthenticationService {
 			},
 		);
 
-		const emitStatus = (status: 'fail' | 'success') => {
-			emitter.emitAction(
-				'auth.login',
-				{
-					payload: updatedPayload,
-					status,
-					user: user?.id,
-					provider: providerName,
-				},
-				{
-					database: this.knex,
-					schema: this.schema,
-					accountability: this.accountability,
-				},
-			);
-		};
-
 		if (user?.status !== 'active' || user?.provider !== providerName) {
-			emitStatus('fail');
+			const loginError = new InvalidCredentialsError();
+			emitStatus('fail', updatedPayload, user, loginError);
 			await stall(STALL_TIME, timeStart);
-			throw new InvalidCredentialsError();
+			throw loginError;
 		}
 
 		const settingsService = new SettingsService({
@@ -146,6 +149,36 @@ export class AuthenticationService {
 			} catch (error) {
 				if (error instanceof RateLimiterRes && error.remainingPoints === 0) {
 					await this.knex('directus_users').update({ status: 'suspended' }).where({ id: user.id });
+					await getEntitlementManager().clearCache('sso_enabled', 'seats');
+
+					if (this.accountability) {
+						const activity = await this.activityService.createOne({
+							action: Action.UPDATE,
+							user: user.id,
+							ip: this.accountability.ip,
+							user_agent: this.accountability.userAgent,
+							origin: this.accountability.origin,
+							collection: 'directus_users',
+							item: user.id,
+						});
+
+						const revisionsService = new RevisionsService({ knex: this.knex, schema: this.schema });
+
+						const payloadService = new PayloadService('directus_users', {
+							accountability: this.accountability,
+							knex: this.knex,
+							schema: this.schema,
+						});
+
+						await revisionsService.createOne({
+							activity: activity,
+							collection: 'directus_users',
+							item: user.id,
+							data: await payloadService.prepareDelta(user),
+							delta: { status: 'suspended' },
+						});
+					}
+
 					user.status = 'suspended';
 
 					// This means that new attempts after the user has been re-activated will be accepted
@@ -161,16 +194,17 @@ export class AuthenticationService {
 
 		try {
 			await provider.login(clone(user), cloneDeep(updatedPayload));
-		} catch (e) {
-			emitStatus('fail');
+		} catch (err) {
+			emitStatus('fail', updatedPayload, user, err);
 			await stall(STALL_TIME, timeStart);
-			throw e;
+			throw err;
 		}
 
 		if (user.tfa_secret && !options?.otp) {
-			emitStatus('fail');
+			const loginError = new InvalidOtpError();
+			emitStatus('fail', updatedPayload, user, loginError);
 			await stall(STALL_TIME, timeStart);
-			throw new InvalidOtpError();
+			throw loginError;
 		}
 
 		if (user.tfa_secret && options?.otp) {
@@ -178,18 +212,23 @@ export class AuthenticationService {
 			const otpValid = await tfaService.verifyOTP(user.id, options?.otp);
 
 			if (otpValid === false) {
-				emitStatus('fail');
+				const loginError = new InvalidOtpError();
+				emitStatus('fail', updatedPayload, user, loginError);
 				await stall(STALL_TIME, timeStart);
-				throw new InvalidOtpError();
+				throw loginError;
 			}
 		}
 
-		const roles = await fetchRolesTree(user.role, this.knex);
+		const roles = await fetchRolesTree(user.role, { knex: this.knex });
+		const userAccountability = { roles, user: user.id, ip: this.accountability?.ip ?? null };
 
-		const globalAccess = await fetchGlobalAccess(
-			{ roles, user: user.id, ip: this.accountability?.ip ?? null },
-			this.knex,
-		);
+		const globalAccess = await fetchGlobalAccess(userAccountability, { knex: this.knex });
+
+		if ((await getLicenseManager().isLocked()) && globalAccess.admin === false) {
+			throw new ResourceRestrictedError({
+				category: 'login',
+			});
+		}
 
 		const tokenPayload: DirectusTokenPayload = {
 			id: user.id,
@@ -198,8 +237,20 @@ export class AuthenticationService {
 			admin_access: globalAccess.admin,
 		};
 
+		// Indicate enforcement in token payload for users who need to set up 2FA
+		if (!user.tfa_secret) {
+			const policyGlobals = await fetchAccountabilityPolicyGlobals(
+				{ ...userAccountability, ...globalAccess },
+				{ knex: this.knex, schema: this.schema },
+			);
+
+			if (policyGlobals.enforce_tfa) {
+				tokenPayload.enforce_tfa = true;
+			}
+		}
+
 		const refreshToken = nanoid(64);
-		const refreshTokenExpiration = new Date(Date.now() + getMilliseconds(env['REFRESH_TOKEN_TTL'], 0));
+		const refreshTokenExpiration = new Date(Date.now() + env.REFRESH_TOKEN_TTL);
 
 		if (options?.session) {
 			tokenPayload.session = refreshToken;
@@ -221,10 +272,10 @@ export class AuthenticationService {
 			},
 		);
 
-		const TTL = env[options?.session ? 'SESSION_COOKIE_TTL' : 'ACCESS_TOKEN_TTL'] as string;
+		const TTL = options?.session ? env.SESSION_COOKIE_TTL : env.ACCESS_TOKEN_TTL;
 
 		const accessToken = jwt.sign(customClaims, getSecret(), {
-			expiresIn: TTL,
+			expiresIn: Math.floor(TTL / 1000),
 			issuer: 'directus',
 		});
 
@@ -253,7 +304,7 @@ export class AuthenticationService {
 
 		await this.knex('directus_users').update({ last_access: new Date() }).where({ id: user.id });
 
-		emitStatus('success');
+		emitStatus('success', updatedPayload, user);
 
 		if (allowedAttempts !== null) {
 			await loginAttemptsLimiter.set(user.id, 0, 0);
@@ -264,14 +315,14 @@ export class AuthenticationService {
 		return {
 			accessToken,
 			refreshToken,
-			expires: getMilliseconds(TTL),
+			expires: TTL,
 			id: user.id,
 		};
 	}
 
 	async refresh(refreshToken: string, options?: Partial<{ session: boolean }>): Promise<LoginResult> {
 		const { nanoid } = await import('nanoid');
-		const STALL_TIME = env['LOGIN_STALL_TIME'] as number;
+		const STALL_TIME = env.LOGIN_STALL_TIME;
 		const timeStart = performance.now();
 
 		if (!refreshToken) {
@@ -301,6 +352,7 @@ export class AuthenticationService {
 			.leftJoin('directus_shares AS d', 's.share', 'd.id')
 			.where('s.token', refreshToken)
 			.andWhere('s.expires', '>=', new Date())
+			.andWhere('s.oauth_client', null)
 			.andWhere((subQuery) => {
 				subQuery.whereNull('d.date_end').orWhere('d.date_end', '>=', new Date());
 			})
@@ -325,12 +377,18 @@ export class AuthenticationService {
 			}
 		}
 
-		const roles = await fetchRolesTree(record.user_role, this.knex);
+		const roles = await fetchRolesTree(record.user_role, { knex: this.knex });
 
 		const globalAccess = await fetchGlobalAccess(
 			{ user: record.user_id, roles, ip: this.accountability?.ip ?? null },
-			this.knex,
+			{ knex: this.knex },
 		);
+
+		if ((await getLicenseManager().isLocked()) && globalAccess.admin === false) {
+			throw new ResourceRestrictedError({
+				category: 'login',
+			});
+		}
 
 		if (record.user_id) {
 			const provider = getAuthProvider(record.user_provider);
@@ -352,8 +410,8 @@ export class AuthenticationService {
 		}
 
 		let newRefreshToken = record.session_next_token ?? nanoid(64);
-		const sessionDuration = env[options?.session ? 'SESSION_COOKIE_TTL' : 'REFRESH_TOKEN_TTL'];
-		const refreshTokenExpiration = new Date(Date.now() + getMilliseconds(sessionDuration, 0));
+		const sessionDuration = options?.session ? env.SESSION_COOKIE_TTL : env.REFRESH_TOKEN_TTL;
+		const refreshTokenExpiration = new Date(Date.now() + sessionDuration);
 
 		const tokenPayload: DirectusTokenPayload = {
 			id: record.user_id,
@@ -401,10 +459,10 @@ export class AuthenticationService {
 			},
 		);
 
-		const TTL = env[options?.session ? 'SESSION_COOKIE_TTL' : 'ACCESS_TOKEN_TTL'] as string;
+		const TTL = options?.session ? env.SESSION_COOKIE_TTL : env.ACCESS_TOKEN_TTL;
 
 		const accessToken = jwt.sign(customClaims, getSecret(), {
-			expiresIn: TTL,
+			expiresIn: Math.floor(TTL / 1000),
 			issuer: 'directus',
 		});
 
@@ -424,7 +482,7 @@ export class AuthenticationService {
 		return {
 			accessToken,
 			refreshToken: newRefreshToken,
-			expires: getMilliseconds(TTL),
+			expires: TTL,
 			id: record.user_id,
 		};
 	}
@@ -448,7 +506,7 @@ export class AuthenticationService {
 		}
 
 		// Keep the old session active for a short period of time
-		const GRACE_PERIOD = getMilliseconds(env['SESSION_REFRESH_GRACE_PERIOD'], 10_000);
+		const GRACE_PERIOD = env.SESSION_REFRESH_GRACE_PERIOD;
 
 		// Update the existing session record to have a short safety timeout
 		// before expiring, and add the reference to the new session token
@@ -482,6 +540,7 @@ export class AuthenticationService {
 			ip: this.accountability?.ip,
 			user_agent: this.accountability?.userAgent,
 			origin: this.accountability?.origin,
+			oauth_client: sessionRecord['oauth_client'],
 		});
 
 		return newSessionToken;
@@ -489,21 +548,13 @@ export class AuthenticationService {
 
 	async logout(refreshToken: string): Promise<void> {
 		const record = await this.knex
-			.select<User & Session>(
-				'u.id',
-				'u.first_name',
-				'u.last_name',
-				'u.email',
-				'u.password',
-				'u.status',
-				'u.role',
-				'u.provider',
-				'u.external_identifier',
-				'u.auth_data',
-			)
+			.select<
+				User & Session
+			>('u.id', 'u.first_name', 'u.last_name', 'u.email', 'u.password', 'u.status', 'u.role', 'u.provider', 'u.external_identifier', 'u.auth_data')
 			.from('directus_sessions as s')
 			.innerJoin('directus_users as u', 's.user', 'u.id')
 			.where('s.token', refreshToken)
+			.andWhere('s.oauth_client', null)
 			.first();
 
 		if (record) {
@@ -511,6 +562,18 @@ export class AuthenticationService {
 
 			const provider = getAuthProvider(user.provider);
 			await provider.logout(clone(user));
+
+			if (this.accountability) {
+				await this.activityService.createOne({
+					action: Action.LOGOUT,
+					user: user.id,
+					ip: this.accountability.ip,
+					user_agent: this.accountability.userAgent,
+					origin: this.accountability.origin,
+					collection: 'directus_users',
+					item: user.id,
+				});
+			}
 
 			await this.knex.delete().from('directus_sessions').where('token', refreshToken);
 		}

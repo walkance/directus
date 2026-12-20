@@ -1,33 +1,44 @@
 import { useEnv } from '@directus/env';
-import { toBoolean } from '@directus/utils';
+import { CollabHandler } from '../collab/collab.js';
 import { HeartbeatHandler } from './heartbeat.js';
 import { ItemsHandler } from './items.js';
 import { LogsHandler } from './logs.js';
 import { SubscribeHandler } from './subscribe.js';
 
+let collabHandler: CollabHandler | undefined;
+
 export function startWebSocketHandlers() {
-	const env = useEnv();
+	const {
+		WEBSOCKETS_HEARTBEAT_ENABLED,
+		WEBSOCKETS_REST_ENABLED,
+		WEBSOCKETS_GRAPHQL_ENABLED,
+		WEBSOCKETS_LOGS_ENABLED,
+		WEBSOCKETS_COLLAB_ENABLED,
+	} = useEnv();
 
-	const heartbeatEnabled = toBoolean(env['WEBSOCKETS_HEARTBEAT_ENABLED']);
-	const restEnabled = toBoolean(env['WEBSOCKETS_REST_ENABLED']);
-	const graphqlEnabled = toBoolean(env['WEBSOCKETS_GRAPHQL_ENABLED']);
-	const logsEnabled = toBoolean(env['WEBSOCKETS_LOGS_ENABLED']);
-
-	if (restEnabled && heartbeatEnabled) {
+	if (WEBSOCKETS_REST_ENABLED && WEBSOCKETS_HEARTBEAT_ENABLED) {
 		new HeartbeatHandler();
 	}
 
-	if (restEnabled || graphqlEnabled) {
+	if (WEBSOCKETS_REST_ENABLED || WEBSOCKETS_GRAPHQL_ENABLED) {
 		new ItemsHandler();
 	}
 
-	if (restEnabled) {
+	if (WEBSOCKETS_REST_ENABLED) {
 		new SubscribeHandler();
 	}
 
-	if (logsEnabled) {
+	if (WEBSOCKETS_LOGS_ENABLED) {
 		new LogsHandler();
 	}
+
+	if (WEBSOCKETS_COLLAB_ENABLED) {
+		collabHandler = new CollabHandler();
+	}
+}
+
+export function getCollabHandler() {
+	return collabHandler;
 }
 
 export * from './heartbeat.js';

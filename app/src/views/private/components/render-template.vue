@@ -1,46 +1,65 @@
 <script setup lang="ts">
+import type { DeepPartial, Field } from '@directus/types';
+import { computed } from 'vue';
+import { useI18n } from 'vue-i18n';
+import ValueNull from './value-null.vue';
+import VErrorBoundary from '@/components/v-error-boundary.vue';
 import { useExtension } from '@/composables/use-extension';
+import { useCollectionsStore } from '@/stores/collections';
 import { useFieldsStore } from '@/stores/fields';
 import { useRelationsStore } from '@/stores/relations';
 import { getDefaultDisplayForType } from '@/utils/get-default-display-for-type';
+import { getWithArrayIndex } from '@/utils/get-with-array-index';
 import { translate } from '@/utils/translate-literal';
-import { Field } from '@directus/types';
-import { get } from '@directus/utils';
-import { computed, ref } from 'vue';
 
 const props = withDefaults(
 	defineProps<{
 		template: string;
 		collection?: string;
-		fields?: Field[];
+		fields?: DeepPartial<Field>[];
 		item?: Record<string, any>;
 		direction?: string;
+		showCollectionName?: boolean;
 	}>(),
 	{
 		fields: () => [],
 		item: () => ({}),
+		showCollectionName: false,
 	},
 );
 
+const { t, te } = useI18n();
+
+const collectionsStore = useCollectionsStore();
 const fieldsStore = useFieldsStore();
 const relationsStore = useRelationsStore();
 
-const templateEl = ref<HTMLElement>();
+const collectionName = computed(() => {
+	if (!props.showCollectionName || !props.collection) return null;
+
+	if (te(`collection_names_singular.${props.collection}`)) {
+		return t(`collection_names_singular.${props.collection}`);
+	}
+
+	return collectionsStore.getCollection(props.collection)?.name ?? null;
+});
 
 const regex = /({{.*?}})/g;
 
-const getNestedValues = (data: any, path: string) => {
+// Returns null when the path targets an M2A collection other than the item's own.
+const getNestedValues = (data: any, path: string): any[] | null => {
 	const pathParts = path.split('.');
 	let currentData = data;
 
-	pathParts.filter(partWithoutDollarPrefix).forEach((part) => {
+	for (const part of pathParts.filter(partWithoutDollarPrefix)) {
 		if (props.collection && partIsM2AItem(part)) {
 			const [itemField = '', anyCollection = ''] = part.split(':');
-			if (!anyCollection || anyCollection !== getM2AJunctionCollectionField(props.collection, itemField)) return;
+			if (!anyCollection) continue;
+			if (anyCollection !== getM2AJunctionCollectionField(props.collection, itemField)) return null;
 		}
 
-		currentData = get(currentData, part) ?? null;
-	});
+		currentData = getWithArrayIndex(currentData, part) ?? null;
+	}
 
 	return Array.isArray(currentData) ? currentData : [currentData];
 
@@ -76,7 +95,9 @@ const parts = computed(() =>
 			// Try getting the value from the item
 			let value = getNestedValues(props.item, fieldKey);
 
-			let field: Field | null = props.fields?.find((field) => field.field === fieldKey) ?? null;
+			if (value === null) return [];
+
+			let field: DeepPartial<Field> | null = props.fields?.find((field) => field.field === fieldKey) ?? null;
 
 			if (props.collection) {
 				field = fieldsStore.getField(props.collection, fieldKey);
@@ -88,7 +109,7 @@ const parts = computed(() =>
 				value = value.map(translate);
 			}
 
-			const component = field?.meta?.display || getDefaultDisplayForType(field.type);
+			const component = field?.meta?.display || (field.type ? getDefaultDisplayForType(field.type) : null);
 			const options = field?.meta?.display_options;
 
 			// No need to render the empty display overhead in this case
@@ -140,12 +161,13 @@ const parts = computed(() =>
 </script>
 
 <template>
-	<div ref="templateEl" class="render-template">
-		<span class="vertical-aligner" />
+	<div class="render-template" :class="{ 'has-collection-name': collectionName }">
+		<span v-if="!collectionName" class="vertical-aligner" />
+		<span v-else class="collection-name">{{ collectionName }}:&nbsp;</span>
 		<template v-for="(part, index) in parts" :key="index">
 			<template v-for="(subPart, subIndex) in part" :key="subIndex">
-				<v-error-boundary>
-					<value-null v-if="subPart === null || (typeof subPart === 'object' && subPart.value === null)" />
+				<VErrorBoundary>
+					<ValueNull v-if="subPart === null || (typeof subPart === 'object' && subPart.value === null)" />
 					<template v-else-if="subPart?.component">
 						<component
 							:is="`display-${subPart.component}`"
@@ -164,7 +186,7 @@ const parts = computed(() =>
 					<template #fallback>
 						<span>{{ subPart?.value || subPart }}</span>
 					</template>
-				</v-error-boundary>
+				</VErrorBoundary>
 			</template>
 		</template>
 	</div>
@@ -174,16 +196,15 @@ const parts = computed(() =>
 @use '@/styles/mixins';
 
 .render-template {
-	height: 100%;
+	block-size: 100%;
 	position: relative;
-	max-width: 100%;
-	padding-right: 8px;
+	max-inline-size: 100%;
 	@include mixins.no-wrap;
 
 	.vertical-aligner {
 		display: inline-block;
-		width: 0;
-		height: 100%;
+		inline-size: 0;
+		block-size: 100%;
 		vertical-align: middle;
 	}
 
@@ -193,6 +214,14 @@ const parts = computed(() =>
 
 	.render-template {
 		display: inline;
+	}
+
+	&.has-collection-name > * {
+		vertical-align: baseline;
+	}
+
+	.collection-name {
+		color: var(--theme--foreground-subdued);
 	}
 }
 

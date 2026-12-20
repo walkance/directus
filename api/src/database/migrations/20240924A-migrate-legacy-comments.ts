@@ -1,6 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import { Action } from '@directus/constants';
 import type { Knex } from 'knex';
-import { randomUUID } from 'node:crypto';
 
 export async function up(knex: Knex): Promise<void> {
 	// remove foreign key constraint for projects already migrated to retentions-p1
@@ -13,12 +13,11 @@ export async function up(knex: Knex): Promise<void> {
 	}
 
 	const rowsLimit = 50;
-	let hasMore = true;
 
 	const existingUsers = new Set();
 	const missingUsers = new Set();
 
-	while (hasMore) {
+	while (true) {
 		const legacyComments = await knex
 			.select('*')
 			.from('directus_activity')
@@ -26,7 +25,6 @@ export async function up(knex: Knex): Promise<void> {
 			.limit(rowsLimit);
 
 		if (legacyComments.length === 0) {
-			hasMore = false;
 			break;
 		}
 

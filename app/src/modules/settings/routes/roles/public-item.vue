@@ -1,25 +1,40 @@
 <script setup lang="ts">
-import { useEditsGuard } from '@/composables/use-edits-guard';
-import { useShortcut } from '@/composables/use-shortcut';
-import { useFieldsStore } from '@/stores/fields';
-import { unexpectedError } from '@/utils/unexpected-error';
-import RevisionsDrawerDetail from '@/views/private/components/revisions-drawer-detail.vue';
-import SaveOptions from '@/views/private/components/save-options.vue';
 import { useApi } from '@directus/composables';
-import { Alterations, Item, Policy } from '@directus/types';
-import { cloneDeep, isEmpty, isEqual, isObjectLike } from 'lodash';
+import { useShortcut } from '@directus/composables';
+import { Alterations, Item, Permission, Policy } from '@directus/types';
+import { cloneDeep, isEmpty, isEqual, isObjectLike } from 'lodash-es';
 import { computed, onMounted, ref } from 'vue';
-import { useI18n } from 'vue-i18n';
 import { useRouter } from 'vue-router';
 import SettingsNavigation from '../../components/navigation.vue';
+import {
+	getAccessSystemPermissionChanges,
+	getAttachedExistingPolicies,
+	type SystemPermissionChange,
+	toSystemPermissionChanges,
+} from '../policies/get-system-permission-changes';
+import PublicPolicyNotice from '../policies/public-policy-notice.vue';
+import SystemPermissionsDialog from '../policies/system-permissions-dialog.vue';
+import { useSystemPermissionsGuard } from '../policies/use-system-permissions-guard';
 import RoleInfoSidebarDetail from './role-info-sidebar-detail.vue';
+import VButton from '@/components/v-button.vue';
+import VCardActions from '@/components/v-card-actions.vue';
+import VCardText from '@/components/v-card-text.vue';
+import VCardTitle from '@/components/v-card-title.vue';
+import VCard from '@/components/v-card.vue';
+import VDialog from '@/components/v-dialog.vue';
+import VForm from '@/components/v-form/v-form.vue';
+import { useEditsGuard } from '@/composables/use-edits-guard';
+import { useFieldsStore } from '@/stores/fields';
+import { unexpectedError } from '@/utils/unexpected-error';
+import { PrivateViewHeaderBarActionButton } from '@/views/private';
+import { PrivateView } from '@/views/private';
+import RevisionsSidebarDetail from '@/views/private/components/revisions-sidebar-detail.vue';
+import SaveOptions from '@/views/private/components/save-options.vue';
 
 type Access = {
 	id: string;
 	policy: Policy;
 };
-
-const { t } = useI18n();
 
 const api = useApi();
 const router = useRouter();
@@ -55,22 +70,7 @@ policiesField!.meta!.options = {
 	},
 };
 
-const fields = [
-	{
-		field: 'notice',
-		type: 'alias',
-		meta: {
-			system: true,
-			interface: 'presentation-notice',
-			options: {
-				text: t('public_role_info'),
-			},
-			width: 'full',
-			sort: 0,
-		},
-	},
-	policiesField,
-];
+const fields = [policiesField];
 
 const loading = ref(false);
 const saving = ref(false);
@@ -79,16 +79,24 @@ const edits = ref<{ policies?: Alterations<Access> | null }>({});
 
 const hasEdits = computed(() => !isEmpty(edits.value) && !isEqual(initialValue.value, edits.value));
 
-const revisionsDrawerDetailRef = ref<InstanceType<typeof RevisionsDrawerDetail> | null>(null);
+const revisionsSidebarDetailRef = ref<InstanceType<typeof RevisionsSidebarDetail> | null>(null);
 
 const { confirmLeave, leaveTo } = useEditsGuard(hasEdits);
 
+const {
+	confirmSystemPermissions,
+	changes: systemPermissionChanges,
+	checking,
+	guardSave,
+	confirmSave,
+} = useSystemPermissionsGuard(getSystemPermissionChangesToSave, saving);
+
 useShortcut('meta+s', () => {
-	if (hasEdits.value) saveAndStay();
+	if (hasEdits.value) guardSave(saveAndStay);
 });
 
 useShortcut('meta+shift+s', () => {
-	if (hasEdits.value) saveAndAddNew();
+	if (hasEdits.value) guardSave(saveAndAddNew);
 });
 
 onMounted(() => {
@@ -117,6 +125,30 @@ async function fetchPolicies() {
 	} finally {
 		loading.value = false;
 	}
+}
+
+/**
+ * Includes the saved permissions of existing policies being attached, as they become public once saved.
+ */
+async function getSystemPermissionChangesToSave(): Promise<SystemPermissionChange[]> {
+	const stagedChanges = getAccessSystemPermissionChanges(edits.value.policies);
+	const { policyIds, editedPermissionIds } = getAttachedExistingPolicies(edits.value.policies);
+
+	if (policyIds.length === 0) {
+		return stagedChanges;
+	}
+
+	const response = await api.get<{ data: Permission[] }>('/permissions', {
+		params: {
+			filter: { policy: { _in: policyIds } },
+			fields: ['id', 'collection', 'action', 'permissions'],
+			limit: -1,
+		},
+	});
+
+	const savedPermissions = response.data.data.filter(({ id }) => !editedPermissionIds.includes(id!));
+
+	return [...stagedChanges, ...toSystemPermissionChanges(savedPermissions)];
 }
 
 async function save() {
@@ -155,7 +187,7 @@ async function save() {
 async function saveAndStay() {
 	try {
 		await save();
-		revisionsDrawerDetailRef.value?.refresh?.();
+		revisionsSidebarDetailRef.value?.refresh?.();
 	} catch {
 		// `save` shows unexpected error dialog
 	}
@@ -164,7 +196,7 @@ async function saveAndStay() {
 async function saveAndAddNew() {
 	try {
 		await save();
-		router.push(`/settings/roles/+`);
+		router.push({ name: 'settings-add-new-role' });
 	} catch {
 		// `save` shows unexpected error dialog
 	}
@@ -173,7 +205,7 @@ async function saveAndAddNew() {
 async function saveAndQuit() {
 	try {
 		await save();
-		router.push(`/settings/roles`);
+		router.push({ name: 'settings-roles-collection' });
 	} catch {
 		// `save` shows unexpected error dialog
 	}
@@ -197,57 +229,59 @@ function isAlterations<T extends Item>(value: any): value is Alterations<T> {
 </script>
 
 <template>
-	<private-view :title="t('public_label')">
-		<template #headline>
-			<v-breadcrumb :items="[{ name: t('settings_roles'), to: '/settings/roles' }]" />
-		</template>
-		<template #title-outer:prepend>
-			<v-button class="header-icon" rounded icon exact :to="`/settings/roles/`">
-				<v-icon name="arrow_back" />
-			</v-button>
-		</template>
-
-		<template #actions>
-			<v-button rounded icon :tooltip="t('save')" :loading="saving" :disabled="!hasEdits" @click="saveAndQuit">
-				<v-icon name="check" />
-
-				<template #append-outer>
-					<save-options
-						v-if="hasEdits"
-						:disabled-options="['save-as-copy']"
-						@save-and-stay="saveAndStay"
-						@save-and-add-new="saveAndAddNew"
+	<PrivateView :title="$t('public_label')" show-back back-to="/settings/roles">
+		<template #actions:primary>
+			<PrivateViewHeaderBarActionButton
+				:label="$t('save')"
+				:loading="saving || checking"
+				:disabled="!hasEdits"
+				icon="check"
+				@click="guardSave(saveAndQuit)"
+			>
+				<template #split-menu>
+					<SaveOptions
+						:disabled-options="['save-and-quit', 'save-as-copy']"
+						@save-and-stay="guardSave(saveAndStay)"
+						@save-and-add-new="guardSave(saveAndAddNew)"
 						@discard-and-stay="discardAndStay"
 					/>
 				</template>
-			</v-button>
+			</PrivateViewHeaderBarActionButton>
 		</template>
 
 		<template #navigation>
-			<settings-navigation />
+			<SettingsNavigation />
 		</template>
 
 		<div class="content">
-			<v-form v-model="edits" :initial-values="initialValue" :fields="fields" :primary-key="null" :loading />
+			<PublicPolicyNotice />
+			<VForm v-model="edits" :initial-values="initialValue" :fields="fields" :primary-key="null" :loading />
 		</div>
 
 		<template #sidebar>
-			<role-info-sidebar-detail :role="null" />
+			<RoleInfoSidebarDetail :role="null" />
 		</template>
 
-		<v-dialog v-model="confirmLeave" @esc="confirmLeave = false">
-			<v-card>
-				<v-card-title>{{ t('unsaved_changes') }}</v-card-title>
-				<v-card-text>{{ t('unsaved_changes_copy') }}</v-card-text>
-				<v-card-actions>
-					<v-button secondary @click="discardAndLeave">
-						{{ t('discard_changes') }}
-					</v-button>
-					<v-button @click="confirmLeave = false">{{ t('keep_editing') }}</v-button>
-				</v-card-actions>
-			</v-card>
-		</v-dialog>
-	</private-view>
+		<SystemPermissionsDialog
+			v-model="confirmSystemPermissions"
+			:changes="systemPermissionChanges"
+			:saving
+			@confirm="confirmSave"
+		/>
+
+		<VDialog v-model="confirmLeave" @esc="confirmLeave = false" @apply="discardAndLeave">
+			<VCard>
+				<VCardTitle>{{ $t('unsaved_changes') }}</VCardTitle>
+				<VCardText>{{ $t('unsaved_changes_copy') }}</VCardText>
+				<VCardActions>
+					<VButton secondary @click="discardAndLeave">
+						{{ $t('discard_changes') }}
+					</VButton>
+					<VButton @click="confirmLeave = false">{{ $t('keep_editing') }}</VButton>
+				</VCardActions>
+			</VCard>
+		</VDialog>
+	</PrivateView>
 </template>
 
 <style lang="scss" scoped>
@@ -260,7 +294,7 @@ function isAlterations<T extends Item>(value: any): value is Alterations<T> {
 
 .content {
 	padding: var(--content-padding);
-	padding-bottom: var(--content-padding-bottom);
+	padding-block-end: var(--content-padding-bottom);
 	display: flex;
 	flex-direction: column;
 	gap: var(--theme--form--row-gap);

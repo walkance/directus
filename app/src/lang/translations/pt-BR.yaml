@@ -20,6 +20,35 @@
 #'SIMD', 'ArrayBuffer', 'DataView', 'JSON', 'Promise', 'Generator', 'GeneratorFunction', 'Reflect',
 #'Proxy', 'Intl'
 about: Sobre
+directus_mscl: Directus MSCL-1.0-GPL
+data_processing_agreement: Contrato de processamento de dados
+contact_support: contatar suporte
+setup_welcome: Bem-Vindo ao Directus
+setup_info: Vamos criar sua conta de administrador e começar seu projeto.
+setup_license_key_notice: >
+  Se tiver uma chave de licença, digite-a abaixo para desbloquear seu plano completo. Empresas qualificadas com uma receita anual inferior a US$ 5 milhões podem se enquadrar em nosso {oig}.
+setup_save_accept_license: >
+  Ao clicar em salvar, você aceita os termos de {directusMscl} e {privacyPolicy}.
+setup_license_invalid: >
+  Licença inválida. {contactSupport} para resolver o problema.
+setup_license_invalid_format: Formato de chave de licença inválido.
+setup_accept_license: Eu aceito os termos de {directusMscl} e {privacyPolicy}
+setup_marketing_emails: Receber novidades do produto e notas de lançamento
+setup_launch: Iniciar Directus
+setup_license_title: Configurar licença
+license_onboarding_title: Possui uma chave de licença?
+license_onboarding_desc: >
+  Digite sua chave abaixo para desbloquear seu plano completo. Empresas qualificadas com uma receita anual inferior a US$ 5 milhões podem se enquadrar em nosso {oig}.
+project_usage: Para que usar o Directus?
+project_usage_personal: Projeto pessoal/ paralelo (Side project)
+project_usage_commercial: Empresarial / Comercial
+setup_project: Configurar Projeto
+continue: Continuar
+first_name: Primeiro Nome
+last_name: Sobrenome
+admin_email: Email de Administrador
+owner_email: Email de Proprietário
+email_address: Endereço de Email
 identifier: Identificador
 avatar: Imagem de Perfil
 application: Aplicação
@@ -28,8 +57,12 @@ method: Método
 published: Publicado
 draft: Rascunho
 archived: Arquivado
-marketplace: Mercado
+marketplace: Marketplace
 extensions: Extensões
+skip_link_nav: Pular para Navegação
+skip_link_module_nav: Pular para Navegação de Módulos
+skip_link_main: Pular para Conteúdo Principal
+skip_link_sidebar: Pular para a Aba Lateral
 modules: Módulos
 module_bar: Barra de Módulos
 logs: Registros
@@ -42,6 +75,14 @@ location: Local
 collection_names_are_case_sensitive: Os nomes das coleções diferenciam maiúsculas de minúsculas
 condition_rules: Regras da condição
 input: Entrada
+invalid_input: Entrada invalida
+invalid_file_type: Tipo de Arquivo Inválido
+invalid_files_selected: 'Sem arquivos inválidos | Arquivo Inválido Selecionado | {count} Arquivos Inválidos Selecionados'
+files_wrong_type: 'Arquivos {files} têm tipos inválidos, esperando tipo {expected}.'
+files_are_empty: 'Os seguintes arquivos estão vazios e não podem ser carregados: {files}'
+not_a_number: Não é um Número
+invalid_range_min: Valor é menor que o mínimo de {value}
+invalid_range_max: Valor excede o máximo de {value}
 maps: Mapas
 switch_user: Alternar Usuário
 item_creation: Criação do Item
@@ -53,6 +94,8 @@ full_width: Largura Total
 group: Grupo
 popular: Populares
 recent: Recentes
+latest: Mais recente
+updated: Atualizado
 export_items: Exportar itens
 and: E
 or: Ou
@@ -83,7 +126,7 @@ extension_missing: Não encontrado
 extension_reload_required: Atualização de página necessária
 extension_reload_required_copy: É necessário recarregar a página para ver as alterações após ativar ou desativar extensões de aplicativo.
 extension_reload_now: Recarregar agora
-published_relative: Publicado em {relativeTime}
+published_relative: Publicado {relativeTime}
 compatible_with_your_project: Compatível com seu projeto
 compatible_with_your_project_copy: O autor indicou que a compatibilidade desta extensão é {hostVersion}, o que corresponde à versão do seu projeto ({currentVersion})
 last_updated_relative: Última atualização em {relativeTime}
@@ -108,6 +151,12 @@ hook: Gancho
 fill_width: Preencher Largura
 field_name_translations: Traduções do Nome do Campo
 enter_password_to_enable_tfa: Digite sua senha para ativar a Autenticação em Duas Etapas
+sso_tfa_setup_notice: Você será desligado da sua conta e precisará entrar novamente. Qualquer mudança não salva será descartada.
+enable_tfa: Permitido 2FA
+cancel_tfa_setup: Cancelar Configuração 2FA
+cancel_tfa_setup_notice: Você tem certeza que quer cancelar a configuração 2FA?
+keep_setup: Manter Configuração
+cancel_setup: Cancelar Configuração
 add_field: Adicionar Campo
 role_name: Nome do Cargo
 policy_name: Nome da política 
@@ -132,7 +181,6 @@ create_policy: Criar Política
 create_user: Criar Usuário
 message: Mensagem
 delete_panel: Excluir Painel
-create_webhook: Criar Webhook
 create_custom_translation: Criar tradução personalizada
 edit_custom_translation: Editar tradução personalizada
 no_custom_translations: Nenhuma tradução personalizada
@@ -148,6 +196,7 @@ connection_good: Conexão Boa
 connection_fair: Conexão Razoável
 connection_poor: Conexão Ruim
 primary: Primário
+download_folder: Baixar Pasta
 rename_folder: Renomear Pasta
 delete_folder: Excluir Pasta
 prefix: Prefixo
@@ -156,27 +205,23 @@ keep: Manter
 version: Versão
 version_key: Chave da Versão
 version_name: Nome da Versão
-main_version: Main
+your_version: Sua Versão
 switch_version: Trocar Versão
 switch_version_copy: Tem certeza que deseja mudar para a versão "{version}"? Alterações não salvas serão perdidas.
 create_version: Criar Versão
 rename_version: Renomear Versão
+reserved_version_key: 'A chave da versão "{key}" é reservada e não pode ser usada.'
 compare_version: Comparar Versão
 save_version: Salvar Versão
-promote_version: Promover Versão
-promote_version_disabled: Sem alterações
-promote_version_drawer_title: Promover {version} para a Main
-promote_version_changes: Mudanças
-promote_version_preview: Pré-visualizar
-outdated_notice: >-
-  O item principal foi atualizado desde que esta versão foi criada. Por favor, reveja todos os valores dos campos abaixo e confirme qual versão deve ser usada ao promover esta versão no item principal.
-promote_notice: >-
-  Por favor, reveja todos os valores dos campos abaixo e confirme qual versão deve ser usada ao promover esta versão no item principal.
+publish: Publicar
+version_create_item_less: Versões só podem ser criadas quando a versão de rascunho for publicada
+apply: Aplicar
+select_all_differences: Selecionar Todas as Diferenças
+show_differences_only: Mostrar Apenas Diferenças
+published_updated_notice: O item publicado foi atualizado desde que esta versão foi criada.
 delete_version: Deletar Versão
 delete_version_copy: >-
   Tem certeza que deseja excluir a versão "{version}"? Esta ação não pode ser desfeita.
-delete_on_promote_copy: >-
-  Você quer apagar ou manter a versão "{version}" após a promoção?
 reset_bookmark: Redefinir Favoritos
 update_bookmark: Atualizar Favorito
 delete_bookmark: Deletar Favorito
@@ -190,8 +235,6 @@ logoutReason:
   SESSION_EXPIRED: Sessão expirada
 public_label: Público
 public_description: Controla quais dados da API estão disponíveis sem autenticação.
-public_role_info: >-
-  A função pública controla quais dados de API estão disponíveis para usuários não autenticados ou usuários sem uma função. Requisições com cargo público não podem ter acesso a aplicativo ou administrador. Se o app ou o acesso de administrador forem dados a uma política atribuída ao cargo público eles serão ignorados.
 admin_description: Cargo administrativo inicial com acesso irrestrito ao App/API.
 admin_policy_description: Política administrativa inicial com acesso irrestrito ao App/API.
 no_description: Sem descrição...
@@ -210,6 +253,7 @@ unarchive: Desarquivar
 unarchive_confirm: Você tem certeza que deseja desarquivar este item?
 nested_files_folders_will_be_moved: Arquivos e pastas aninhadas serão movidos um nível acima.
 validation_errors_notice: 'Os seguintes campos têm valores inválidos:'
+validation_value_is_invalid: Valor Inválido
 validationError:
   eq: O valor tem de ser {valid}
   neq: O valor não pode ser {invalid}
@@ -237,6 +281,8 @@ validationError:
   iends_with: O valor tem que terminar com {substring}
   nends_with: O valor não pode terminar com {substring}
   niends_with: O valor não pode terminar com {substring}
+  confirm_password: Senha não corresponde
+  org_name: Por favor, incluir um nome de organização
 all_access: Acesso Total
 no_access: Sem Acesso
 use_custom: Usar Personalizado
@@ -316,7 +362,10 @@ field_in_collection: '{field} ({collection})'
 reset_page_preferences: Redefinir Preferências da Página
 hidden_field: Campo Oculto
 hidden_on_detail: Oculto em Detalhe
-disabled_editing_value: Desativar edição do valor
+clear_hidden_field: Limpar Valor(es)
+clear_value_on_save_when_hidden: Limpar valor(es) ao salvar quando ocultos
+readonly_field_label: Desabilitar Campo no Aplicativo
+required_readonly_field_warning: Ao habilitar "somente leitura" e "obrigatório" em um campo impede que o “item” seja salvo se o valor estiver vazio.
 key: Chave
 alias: Pseudônimo
 bigInteger: Big Integer
@@ -414,6 +463,8 @@ precision_scale: Precisão e Escala
 readonly: Leitura apenas
 unique: Único
 index: Índice
+searchable: Pesquisável
+field_searchable: Incluir campo em consultas de pesquisa
 updated_on: Atualizado em
 updated_by: Atualizado por
 primary_key: Chave primária
@@ -422,6 +473,7 @@ field_key: Chave do campo
 finish_setup: Concluir a instalação
 dismiss: Dispensar
 toggle_raw_editor: Alternar Editor Raw
+toggle_variable_input: Alternar Entrada de Variável
 raw_editor_placeholder: "{'{'}{'{'}$trigger.payload.example{'}'}{'}'}"
 raw_value: Valor bruto
 copy_raw_value: Copiar Valor Bruto
@@ -448,15 +500,16 @@ confirm_revert_body: Isto irá reverter o item para o estado selecionado.
 display: Exibir
 settings_update_success: Configurações atualizadas
 title: Título
+subtitle: Subtítulo
 revision_delta_created: Criado
 revision_delta_created_externally: Criado externamente
 revision_delta_updated: '1 campo atualizado | {count} campos atualizados'
 revision_delta_deleted: Excluído
-revision_delta_version_saved: 'Salvar Versão (Atualizado 1 Campo) | Salvar Versão (Atualizado em {count} Campos)'
 revision_delta_reverted: Revertido
 revision_delta_update_message: Este campo foi actualizado, mas o seu valor está a ser ocultado por razões de segurança.
 revision_delta_other: Revisão
 revision_delta_by: '{date} por {user}'
+differences_count: 'Sem Diferenças | 1 Diferença | {count} Diferenças'
 presentation_text_values_cannot_be_reimported: 'Usa texto de apresentação, valores não podem ser importados novamente.'
 download_page_as_csv: 'Baixar página como CSV'
 download_page_as_csv_unsupported: Este layout não suporta o download da página atual.
@@ -475,11 +528,20 @@ related_collection: Coleções relacionadas
 related_collections: Coleções relacionadas
 translations_collection: Coleção de Traduções
 languages_collection: Coleção de idiomas
+translations_preview_collections: Coleções
+translations_preview_fields: Campos
 import_data_input_placeholder: CSV ou JSON...
 import_data_button: Iniciar Importação
 import_data_indeterminate: Importando Dados...
 import_data_success: Dados importados com sucesso de {filename}
+import_data_errors: Importar Erro
 import_data_error: A estrutura de dados deste arquivo não condiz com a coleção.
+import_data_validation_errors_notice: 'A seguinte linha tem valores inválidos:'
+import_data_error_row: 'Linha {rows}{field}:'
+snapshot:
+  export: Exportar Estrutura de Dados
+  download: Baixar Snapshot (JSON)
+  info: Exportar Estrutura de Dados somente para compartilhar ou fazer ‘debugging’
 label_import: Importar
 label_export: Exportar
 import_export: Importar / Exportar
@@ -497,6 +559,7 @@ system: Sistema
 add_field_related: Adicionar Campo à Coleção Relacionada
 interface_label: Interface
 display_label: Exibir
+x_axis_display_field: Campo de Exibição do Eixo X
 today: Hoje
 yesterday: Ontem
 delete_comment: Excluir comentário
@@ -511,6 +574,7 @@ functions:
   minute: Minuto
   second: Segundo
   count: Contagem
+  json: JSON
 date-fns_date: PPP
 date-fns_time: 'h:mm:ss a'
 date-fns_time_no_seconds: 'h:mm a'
@@ -518,6 +582,7 @@ date-fns_time_24hour: 'HH:mm:ss'
 date-fns_time_no_seconds_24hour: 'HH:mm'
 date-fns_date_short: 'MMM d, u'
 date-fns_time_short: 'h:mma'
+date-fns_time_short_seconds: 'h:mm:ssa'
 date-fns_date_short_no_year: MMM d
 minutes: Minutos
 hours: Horas
@@ -552,6 +617,9 @@ original: Original
 url: URL
 import_label: Importar
 file_details: Detalhes do Arquivo
+copy_id: Copiar ID
+copy_id_success: ID Copiado
+copy_id_fail: ID Não Copiado
 dimensions: Dimensões
 size: Tamanho
 created: Criado
@@ -580,9 +648,9 @@ download_file: Baixar arquivo
 open_file_in_tab: Abrir arquivo em uma nova aba
 start_export: Iniciar Exportação
 not_available_for_local_downloads: Não disponível para downloads locais
-exporting_all_items_in_collection: Exportando todos os {total} itens dentro de {collection}.
+exporting_all_items_in_collection: Exportando todos os itens ({total}) dentro de {collection}.
 exporting_limited_items_in_collection: '{count} de {total} itens dentro de {collection} serão exportados.'
-exporting_no_items_to_export: Nenhum item para exportar. Ajuste a configuração de exportação e/ou adicione itens à coleção.
+exporting_no_items_to_export: Sem itens para exportar. Ajuste a configuração de exportação e/ou adicione itens à coleção.
 exporting_download_hint: Depois de criar o arquivo {format} , ele será baixado para o seu dispositivo.
 exporting_library_hint: Depois de criar o arquivo {format}, ele será salvo na Biblioteca de Arquivos.
 exporting_library_hint_forced: Esta exportação será processada em lotes e, assim que concluída, o arquivo {format} será salvo na Biblioteca de Arquivos.
@@ -602,6 +670,10 @@ manual_string: String inserida manualmente
 save_and_create_new: Salvar e criar novo
 save_and_stay: Salvar e manter aqui
 save_and_quit: Salvar e sair
+publish_and_quit: Publicar e sair
+publish_without_review: Publicar sem revisão
+publish_anyway: Publicar mesmo assim
+save_and_return_to_published: Salvar e voltar para Publicado
 save_as_copy: Salvar e Copiar
 add_existing: Adicionar existente
 creating_items: Criando Itens
@@ -632,29 +704,28 @@ display_not_found: 'Exibição "{display}" não foi encontrada.'
 reset_display: Redefinir Exibição
 list-m2a: Construtor (M2A)
 item_count: 'Sem Itens | Um Item | {count} Itens'
-filtered_item_count: 'Nenhum “item” filtrado | Um “item” filtrado | itens filtrados'
+filtered_item_count: 'Nenhum item filtrado | Um item filtrado | {count} itens filtrados'
 no_items_copy: Ainda não há itens nesta coleção.
+no_versions: 'Nenhuma versão "{version}"'
+no_versions_copy: 'Ainda não existem versões "{version}" nesta coleção.'
 file_count: 'Nenhum arquivo | Um arquivo | {count} arquivos'
 no_files_copy: Ainda não há arquivos aqui.
 user_count: 'Nenhum usuário | Um usuário | {count} usuários'
 no_users_copy: Não há usuários neste cargo ainda.
-webhooks_count: 'Nenhum Webhook | Um Webhook | {count} Webhooks'
-webhooks_deprecation_notice: |
-  Webhooks foram depreciados e a sua utilização não é recomendada.
-
-  Por favor, utilize **Fluxos** com [Webhook / Request URL](https://docs.directus.io/app/flows/operations.html#webhook-request-url).
-no_webhooks_copy: Nenhum webhook foi configurado ainda. Comece criando um abaixo.
+no_active_users: Nenhum usuário ativo
+no_suspended_users: Nenhum usuário suspenso
+no_invited_users: Nenhum usuário convidado
 no_notifications: Sem Notificações
 no_notifications_copy: Você está em dia!
 activity_log: Registro de atividades
 all_items: Todos os itens
 any: Qualquer
 csv: CSV
+csv_utf8: CSV Excel (UTF-8)
 no_collections: Sem coleções
 create_collection: Criar Coleção
 no_collections_copy_admin: Você ainda não tem nenhuma coleção. Clique no botão abaixo para começar.
 no_collections_copy: Você ainda não tem nenhuma coleção. Entre em contato com o administrador do sistema.
-relationship_not_setup: O relacionamento não foi configurado corretamente
 no_singleton_relations: Relações com Singletons não são suportadas
 display_template_not_setup: A opção do modelo de exibição está configurada incorretamente
 collection_field_not_setup: A opção do campo de coleção está configurada incorretamente
@@ -674,7 +745,6 @@ action: Ação
 ip_address: Endereço de IP
 user_agent: Agente de Usuário
 origin: Origem
-webhooks: Webhooks
 decimals: Decimais
 value_decimals: Valores decimais
 min_value: Valor mínimo
@@ -694,6 +764,8 @@ file_moved: Arquivo movido
 collection_created: Coleção criada
 modified_on: Modificado em
 card_size: Tamanho do cartão
+small: Pequeno
+large: Grande
 sort_field: Campo de Ordenação
 add_sort_field: Adicionar campo de ordenação
 sort: Ordenar
@@ -714,6 +786,7 @@ enabled_dev_tooltip: As extensões do aplicativo são sempre ativadas no modo de
 disable_tfa: Desativar verificação em duas etapas
 admin_disable_tfa_text: Tem certeza de que deseja desativar a 2FA para este usuário?
 tfa_setup: Configurar 2FA
+tfa_setup_description: Configurar autenticação de dois fatores para proteger conta
 tfa_scan_code: Escaneie o código no seu aplicativo de autenticação para terminar de configurar a 2FA
 enter_otp_to_disable_tfa: Digite o OTP para desativar a 2FA
 create_account: Criar conta
@@ -723,7 +796,8 @@ corresponding_field: Campo correspondente
 errors:
   COLLECTION_NOT_FOUND: "A coleção não existe"
   CONTAINS_NULL_VALUES: O campo contém valores nulos
-  CONTENT_TOO_LARGE: Item/arquivo enviado é muito grande
+  CONTENT_TOO_LARGE: Item/Arquivo enviado é grande demais
+  FAILED_VALIDATION: Validação Falhou
   FIELD_NOT_FOUND: Campo não encontrado
   FORBIDDEN: Não permitido
   GRAPHQL_VALIDATION: Validação do GraphQL
@@ -758,7 +832,7 @@ errors:
   VALUE_OUT_OF_RANGE: Valor fora de alcance
   VALUE_TOO_LONG: Valor é muito longo
 security: Segurança
-value_hashed: Valor secretamente salvo em hash
+value_securely_stored: Valor Salvo em Segurança
 bookmark_name: Nome do marcador...
 create_bookmark: Criar marcador
 edit_bookmark: Editar marcador
@@ -774,7 +848,6 @@ unexpected_error_copy: Ocorreu um erro inesperado. Por favor, tente novamente.
 copy_details: Copiar detalhes
 no_app_access: Sem acesso ao app
 no_app_access_copy: Este usuário não tem permissão para usar o admin app.
-password_reset_sent: Se você tiver uma conta, enviamos um link seguro para redefinir sua senha
 password_reset_successful: Senha redefinida com sucesso
 back: Voltar
 filter: Filtro
@@ -787,6 +860,9 @@ flip_vertical: Inverter verticalmente
 aspect_ratio: Proporção da imagem
 rotate: Girar
 all_users: Todos os usuários
+active_users: Usuário ativos
+suspended_users: Usuários suspensos
+invited_users: Usuários convidados
 delete_collection: Excluir coleção
 update_collection_success: Coleção atualizada
 delete_collection_success: Coleção excluída
@@ -797,7 +873,7 @@ make_folder_hidden: Tornar Pasta Oculta
 goto_collection_content: Ver conteúdo
 count_of_total_items: '{count} de {total} Itens'
 start_end_of_count_items: '{start}-{end} de {count} itens'
-start_end_of_count_filtered_items: 'Inicio e fim de contagem de itens filtrados'
+start_end_of_count_filtered_items: '{start}-{end} de {count} itens filtrados'
 delete_collection_are_you_sure: >-
   Você tem certeza que quer deletar a coleção "{collection}"? Isso apagará a coleção e todos os itens dela. Esta ação é permanente.
 delete_folder_are_you_sure: Tem certeza que deseja excluir a pasta "{folder}"? Pastas e coleções aninhadas serão movidas para o nível mais elevado.
@@ -861,6 +937,7 @@ operators:
   nintersects: Não interceptado
   intersects_bbox: Cruza a caixa delimitadora
   nintersects_bbox: Não cruza a caixa delimitadora
+  json: JSON
   regex: Coincide RegExp
 custom_validation_message: Mensagem personalizada de validação
 loading: Carregando...
@@ -890,7 +967,7 @@ create_item: Criar item
 display_template: Modelo de exibição
 language_display_template: Modelo de Exibição do Idioma
 translations_display_template: Modelos de Exibição da Aplicação
-n_items_selected: 'Nenhum “item” selecionado | Um “item” selecionado | Itens selecionados'
+n_items_selected: 'Nenhum Item Selecionado | Um Item Selecionado | {n} Itens Selecionados'
 per_page: Por página
 all_files: Todos os arquivos
 my_files: Meus arquivos
@@ -934,14 +1011,14 @@ label: Rótulo
 flows: Fluxos
 flow: Fluxo
 select_a_flow: Selecione um fluxo
-run_flow_confirm: Tem certeza que deseja excluir este fluxo?
+run_flow_confirm: Você tem certeza que quer executar este fluxo?
+run_flow_anyway: Executar Fluxo Mesmo Assim
 run_flow_on_current_collection: Executar fluxo na coleção atual
 run_flow_on_current: Executar fluxo no Item atual
-run_flow_on_current_edited_confirm: Este item pode ser alterado por este fluxo, você tem certeza que deseja continuar?
+run_flow_on_current_edited_confirm: Este item pode ser atualizado por este Fluxo, tem certeza que deseja executá-lo?
 run_flow_on_selected: Selecione Um ou Mais Itens Primeiro | Execute o fluxo em 1 Item Selecionado | Execute o fluxo em {n} Itens Selecionados
 run_flow: Executar Fluxo
-run_flow_success: Fluxo "{flow}" executado com sucesso
-trigger_flow_success: O fluxo “{flow}” foi acionado com sucesso. Ele será executado em segundo plano
+trigger_flow_success: Fluxo "{flow}" ativado com sucesso
 field_name_placeholder: Inserir nome do campo...
 field_key_placeholder: Inserir a chave do campo...
 trigger: Acionar
@@ -978,7 +1055,28 @@ operation_key: Identificador de referência...
 operation_key_unique_error: Chaves de operação devem ser únicas em um fluxo
 operation_handle_resolve: 'Resolver: Clique para Adicionar ou Arraste para Redirecionar'
 operation_handle_reject: 'Rejeitar: Clique para adicionar ou Arraste para Redirecionar'
+visual_editor: Editor Visual
+toggle_navigation: Alternar Navegação
+toggle_sidebar: Alternar barra lateral
+toggle_editable_elements: Alternar Elementos Editáveis
+editing_draft_version: Editando na versão de rascunho
+no_url: Nenhum URL foi fornecido
+no_url_copy: Por favor, adicione um URL nas configurações.
+invalid_url: URL Inválido
+invalid_url_copy: O URL específico não combina com nenhum URL das configurações.
 insights: Estatísticas
+overview: Visão geral
+deployment:
+  overview:
+    overview: Visão geral
+  provider:
+    settings:
+      delete_confirm: Esta ação é permanente e não pode ser desfeita. Tem certeza de que deseja prosseguir?
+    run:
+      cancel_confirm: Esta ação é permanente e não pode ser desfeita. Tem certeza de que deseja prosseguir?
+      log_all: Todos os Níveis de Registro
+  target_value:
+    preview: Pré-visualizar
 dashboard: Painel
 panel: Painel
 panel_options: Opções do Painel
@@ -1069,12 +1167,15 @@ wysiwyg_options:
   bullist: Lista de itens
   numlist: Lista numerada
   hr: Linha Horizontal
+  insertdatetime_date: Data
+  insertdatetime_time: Hora
   link: Adicionar/Editar link
   unlink: Excluir Link
   media: Adicionar/Editar mídia
   image: Adicionar/Editar imagem
   copy: Copiar
   cut: Recortar
+  default: Padrão
   paste: Colar
   heading: Cabeçalho
   h1: Cabeçalho 1
@@ -1083,6 +1184,7 @@ wysiwyg_options:
   h4: Cabeçalho 4
   h5: Cabeçalho 5
   h6: Cabeçalho 6
+  pre: Pré-formatado
   fontselect: Selecionar fonte
   fontsizeselect: Selecionar tamanho da fonte
   indent: Indentar
@@ -1097,6 +1199,8 @@ wysiwyg_options:
   source_code: Editar o código-fonte
   fullscreen: Tela cheia
   directionality: Direcionalidade
+  ltr: Esquerda para Direita
+  rtl: Direita para esquerda
   lazy_loading: Carregar imagens por demanda
   lazy_loading_label: Habilitar carregamento lento
 dropdown: Seleção
@@ -1113,6 +1217,8 @@ appearance_dark: Escuro
 other: Outros...
 adding_user: Adicionando usuário
 unknown_user: Usuário desconhecido
+unknown_version: Versão Desconhecida
+unknown_revision: Revisão Desconhecida
 creating_in: 'Criando Item em {collection}'
 editing_in: 'Editando Item em {collection}'
 viewing_in: 'Visualizando Item em {collection}'
@@ -1124,9 +1230,23 @@ settings_data_model: Modelo de dados
 settings_roles: Funções do usuário
 settings_permissions: Políticas de acesso
 settings_project: Configurações
+licensing:
+  unlimited: Ilimitado
+  addon_manage: Gerenciar
+  addon_update: Alteração
+  resolve_continue: Continuar
+  resolve_show_n_more: 'Exibir {count} mais'
+  resolve_section_flows: Fluxos
+  resolve_sso_admin_email: Endereço de Email
+  resolve_sso_admin_password: Senha
+  entitlements:
+    collections: Coleções
+    flows: Fluxos
 settings_appearance: Aparência
-settings_webhooks: Webhooks
-settings_flows: Fluxos
+settings_ai: IA
+model_context_protocol: Protocolo de Contexto de Modelo (MCP)
+ai_assistant: Assistente de IA
+mcp_disabled_by_env: Os recursos de MCP foram desabilitados via ambiente variável.
 settings_system_logs: Registro de Sistema
 settings_presets: Favoritos
 settings_translations: Traduções
@@ -1150,52 +1270,11 @@ unsaved_changes_copy: Tem certeza que deseja sair desta página?
 discard_changes: Descartar Mudanças
 discard_all_changes: Descartar Todas as Alterações
 discard_changes_copy: Tem certeza que deseja descartar todas as alterações?
+published_item_has_changed: Item publicado foi alterado
+published_item_has_changed_copy: O item publicado foi atualizado desde a criação desta versão. Publicar agora irá substituir essas alterações.
 show_x_axis: Mostrar eixo X
 show_y_axis: Mostrar eixo Y
 keep_editing: Continuar editando
-page_help_collections_overview: '**Visão Geral das Coleções** — Lista de todas as coleções às quais você tem acesso.'
-page_help_collections_collection: >-
-  **Navegando em itens** — Lista todos os {collection} itens que você tem acesso. Personalize o layout, os filtros e a ordenação para personalizar a sua vista e até mesmo salve marcadores dessas diferentes configurações para acesso rápido.
-page_help_collections_item: >-
-  **Detalhes do Item** — Um formulário para visualizar e gerenciar este item. Esta barra lateral também contém um histórico completo de revisões e comentários incorporados.
-page_help_activity_collection: >-
-  **Navegando em atividades** — Uma listagem abrangente do sistema de todos os seus usuários e atividade de conteúdo.
-page_help_docs_global: >-
-  **Visão geral de documentação** — Documentação feita especificamente para esta versão e esquema deste projeto.
-page_help_files_collection: >-
-  **Biblioteca de Arquivos** - Lista todos os arquivos enviados para este projeto. Personalize o layout, os filtros e a ordenação para personalizar a sua vista e até mesmo salve marcadores dessas diferentes configurações para acesso rápido.
-page_help_files_item: >-
-  **Detalhe do Arquivo** — Um formulário para gerenciar os metadados do arquivo, editar o asset original e atualizar as configurações de acesso.
-page_help_settings_project: "**Configurações** — Opções de configuração globais do seu projeto."
-page_help_settings_appearance: "**Aparência** — Opções de aparência do seu projeto."
-page_help_settings_extensions: '**Extensões** — Extensões instaladas no seu projeto.'
-page_help_settings_datamodel_collections: >-
-  **Modelo de Dados: Coleções** — Lista todas as coleções disponíveis. Isso inclui coleções visíveis, escondidas e do sistema, bem como tabelas de banco de dados não gerenciadas que podem ser adicionadas.
-page_help_settings_datamodel_fields: >-
-  **Modelo de Dados: Coleção** — Um formulário para gerenciar esta coleção e seus campos.
-page_help_settings_system_logs: '** Sistema de Registros** — Acesse um fluxo ao vivo dos registros do sistema.'
-page_help_settings_policies_collection: '**Pesquisar Políticas** — Lista todas as políticas no projeto.'
-page_help_settings_policies_item: "\"Detalhes da política, Gerenciar permissões de uma política e outras configurações\""
-page_help_settings_roles_collection: 'Navegar por funções, listar todas as funções de usuário no projeto.'
-page_help_settings_roles_item: "**Detalhes do cargo** — Gerencie as permissões de um cargo e outras configurações."
-page_help_settings_presets_collection: >-
-  **Navegando em predefinições** — Lista todas as predefinições no projeto, incluindo: usuário, cargo e marcadores globais, bem como visualizações padrão.
-page_help_settings_presets_item: >-
-  **Detalhe da predefinição** — Um formulário para gerenciar marcadores e predefinições de coleção padrão.
-page_help_settings_webhooks_collection: '**Navegando em Webhooks** — Lista todos os webhooks dentro do projeto.'
-page_help_settings_webhooks_item: '**Detalhe de Webhook** — Um formulário para criar e gerenciar os webhooks do projeto.'
-page_help_settings_flows_collection: '**Navegue fluxos** — Lista todos os fluxos dentro do projeto.'
-page_help_settings_flows_item: '**Detalhes do fluxo** — Área para gerenciar uma ou mais operações.'
-page_help_settings_translations_collection: '**Ver Traduções Personalizadas** — Lista todas as traduções personalizadas no projeto.'
-page_help_settings_translations_item: '**Detalhe de Tradução Personalizado** — Uma maneira de visualizar e gerenciar este item.'
-page_help_users_collection: '**Diretório do Usuário** — Lista todos os usuários do sistema neste projeto.'
-page_help_users_item: >-
-  **Detalhe do Usuário** — Gerencie as informações da sua conta, ou veja os detalhes de outros usuários.
-page_help_insights_overview: '**Visões** — Lista de painéis que aos quais você tem acesso.'
-page_help_insights_dashboard: '**Dashboard** — Área de trabalho para gerenciar um ou mais painéis'
-page_help_marketplace_account: '**Conta** — Criador ou atual desenvolvedor de uma extensão publicada.'
-page_help_marketplace_registry: '**Registro** — Extensões disponíveis no Directus Marketplace.'
-page_help_marketplace_extension: '**Extensão** — Extensão do Directus.'
 activity_feed: Feed de atividade
 add_new: Adicionar Novo
 create_new: Criar novo
@@ -1231,7 +1310,7 @@ directus_collection:
   directus_dashboards: Painéis dentro do módulo Insights
   directus_fields: Configurações e metadados adicionais do campo
   directus_files: Metadados de todos os arquivos gerenciados
-  directus_flows: Fluxos de automação
+  directus_flows: Fluxo de Automação
   directus_folders: Fornece diretórios virtuais para arquivos
   directus_migrations: Qual versão do banco de dados você está utilizando
   directus_notifications: Notificações enviadas aos usuários
@@ -1247,7 +1326,6 @@ directus_collection:
   directus_settings: Opções de configuração do projeto
   directus_shares: Rastreia itens compartilhados externamente
   directus_users: Usuários do sistema para a plataforma
-  directus_webhooks: Configuração para solicitações HTTP baseadas em eventos
   directus_translations: Traduções personalizadas
   directus_versions: Versionamento de Conteúdo para Items
   directus_extensions: Configuração de extensões
@@ -1267,6 +1345,7 @@ fields:
     collection: Coleção
     icon: Ícone
     note: Nota
+    status: Status
     color: Cor
     display_template: Modelo de exibição
     hidden: Oculto
@@ -1318,6 +1397,7 @@ fields:
     tags: Tags
     user_preferences: Preferências do Usuário
     language: Idioma
+    text_direction: Direção de Texto
     tfa_secret: Autenticação em Duas Etapas
     admin_options: Opções do Admin
     status: Status
@@ -1395,6 +1475,16 @@ fields:
     public_registration_email_filter_note: Apenas endereços de e-mail que passarem por esse filtro podem se registrar.
     public_registration_verify_email: Verificar E-mail
     public_registration_verify_email_note: Envia um e-mail para o usuário que se registrou pedindo que clique em um link de verificação antes de fazer o login.
+    visual_editor_urls: URL dos Editores Visuais
+    mcp_enabled: Servidor MCP (Protocolo de Contexto de Modelo)
+    mcp_allow_deletes: Permitir Apagar
+    mcp_allow_deletes_note:
+      - Pode causar perda de dados. </strong> Desativado por padrão para segurança
+    mcp_prompts_collection: Coleção de Prompts da IA
+    mcp_system_prompt_divider: Configuração do Prompt do Sistema
+    mcp_system_prompt_enabled: Usar Prompt do Sistema
+    ai_openai_compatible_name: Nome do Provedor
+    ai_header_name: Cabeçalho
   directus_shares:
     name: Nome
     role: Função
@@ -1425,18 +1515,6 @@ fields:
     admin_access: Acesso de administrador
     ip_access: Acesso IP
     enforce_tfa: Exigir 2FA
-  directus_webhooks:
-    name: Nome
-    method: Método
-    status: Status
-    data: Dados
-    header: Cabeçalho
-    value: Valor
-    headers: Cabeçalhos de Requisição
-    data_label: Enviar Dados do Evento
-    triggers: Gatilhos
-    actions: Ações
-    collections: Coleções
 field_options:
   directus_settings:
     project_name_placeholder: Meu projeto...
@@ -1538,19 +1616,6 @@ field_options:
     status_dropdown_suspended: Suspenso
     status_dropdown_archived: Arquivado
     token: Digite um token de acesso seguro...
-  directus_webhooks:
-    status_options_active: Ativo
-    status_options_inactive: Inativo
-    data_label: Enviar Dados do Evento
-    triggers_divider: Gatilhos
-    actions_create: Criar
-    actions_update: Alteração
-    actions_delete: Excluir
-    actions_login: Entrar
-    headers:
-      header: Cabeçalho
-      value: Valor
-      add: Adicionar cabeçalho
 no_fields_in_collection: 'Ainda não há campos em "{collection}"'
 no_value: Nenhum valor
 do_nothing: Não fazer nada
@@ -1572,11 +1637,36 @@ live_preview:
   new_window: Abrir em nova janela
   close_window: Abrir na visualização dividida
   toggle_3d: Alternar 3D
+  display_options: Opções de exibição
 shares: Compartilhar
 unlimited_usage: Uso Ilimitado
 uses_left: Nenhum uso restante | Um uso restante |  {n} usos restantes
 no_shares: Nenhum compartilhamento para mostrar
 new_share: Novo Compartilhamento
+ai:
+  input: Entrada
+  unknown: Desconhecido
+  items: Itens
+  content: Conteúdo
+  settings: Configurações
+  tool_approval:
+    disabled: Desabilitado
+  ask_user_submit: Enviar
+  ask_user_next: Próximo
+  tool_descriptions:
+    items: Criar, ler, atualizar e deletar conteúdo
+ai_tools:
+  items: Itens
+  files: Arquivos
+  folders: Pastas
+  flows: Fluxos
+  trigger-flow: Ativar Fluxo
+  operations: Operações
+  schema: Esquema
+  collections: Coleções
+  fields: Campos
+mcp_prompts_collection_schema:
+  messages_role_user: Usuário
 expired: Expirado
 upcoming: Próximos
 share: Compartilhar
@@ -1608,10 +1698,9 @@ continue_label: Continuar
 continue_as: >-
   {name} está autenticado. Se você reconhece esta conta, clique em continuar.
 editing_role: 'Cargo {role}'
-editing_policy: 'Política'
+editing_policy: 'Política {policy}'
 no_permissions: Sem permissão
 permission_add_collection: Adicionar coleção
-creating_webhook: Criando Webhook
 default_label: Padrão
 delete_label: Excluir
 delete_are_you_sure: >-
@@ -1632,6 +1721,7 @@ forgot_password: Esqueci minha Senha
 hidden: Oculto
 hidden_in_group: Oculto em {group}
 icon: Ícone
+image: Imagem
 info: Informação
 normal: Normal
 success: Sucesso
@@ -1664,6 +1754,8 @@ reset_password: Recuperar senha
 revisions: Revisões
 no_revisions: Ainda não há revisões
 no_logs: Ainda não há registros
+show_failed_only: Mostrar Apenas os que Falharam
+no_logs_on_page: Nenhum Registro nessa página
 revert: Reverter
 save: Salvar
 schema: Esquema
@@ -1699,7 +1791,6 @@ translation_placeholder: Insira uma tradução...
 value: Valor
 view_project: Visualizar projeto
 report_error: Relatar erro
-start: Início
 table: Tabela
 list: Lista
 search_filter: Busca & Filtro
@@ -1715,7 +1806,7 @@ resume: Retomar
 interfaces:
   list-m2a:
     prefix_note: Utiliza o nome da coleção do item relacionado por padrão.
-    sorting_disabled: Ordenação está desabilitada por não haver mais itens que caibam em uma página.
+    sorting_disabled: Ordenação está desabilitada por que há mais itens do que cabe em uma página.
   filter:
     name: Filtro
     description: Configurar um filtro de objeto.
@@ -1743,10 +1834,10 @@ interfaces:
     all_opened: Todos abertos
     accordion_mode: Modo do Acordeão
     max_one_section_open: Máximo 1 Seção Aberta
+  group-tabs:
+    fill_width: Preencher Largura
   presentation-links:
-    presentation-links: Links do botão
-    links: Links
-    description: Botões de link configuráveis para iniciar URLs dinâmicos
+    presentation-links: Botões
     style: Estilo
     primary: Primário
     link: Links
@@ -1872,6 +1963,8 @@ interfaces:
   collection-item-dropdown:
     collection-item-dropdown: Dropdown de Itens de Coleção
     description: Selecionar um item de uma coleção em formato JSON
+  collection-item-multiple-dropdown:
+    collection-item-multiple-dropdown: Dropdown de Item de Coleção (Múltiplo)
   input-rich-text-md:
     markdown: Markdown
     description: Inserir e pré-visualizar markdown
@@ -1923,6 +2016,8 @@ interfaces:
   select-radio:
     radio-buttons: Botão de seleção única
     description: Selecione uma das múltiplas escolhas
+  system-file-image:
+    image: Imagem
   list:
     repeater: Repetidor
     description: Crie múltiplas entradas com a mesma estrutura
@@ -1934,6 +2029,7 @@ interfaces:
     incompatible_data: Os dados atuais não são compatíveis com a interface de repetição e serão substituídos ao adicionar novos itens
     interface_group: Opções de Interface
     display_group: Opções de exibição
+    edit_mode_inline: Em linha
   slider:
     slider: Slider
     description: Selecione um número usando um controle deslizante
@@ -2006,10 +2102,8 @@ interfaces:
     wysiwyg: WYSIWYG
     description: Um editor de rich-text que gera HTML
     toolbar: Barra de ferramentas
+    extensions: Extensões
     custom_formats: Formatos Personalizados
-    custom_formats_note: Lista de formatos do TinyMCE. Consulte a documentação do TinyMCE sobre [Formatação de Conteúdo](https://www.tiny.cloud/docs/tinymce/latest/content-formatting/) para mais informações.
-    options_override: Sobrescrever opções
-    options_override_note: Chaves e valores da formatação de usuário do TinyMCE. Consulte a documentação sobre [Formatação do Usuário](https://www.tiny.cloud/docs/tinymce/latest/user-formatting-options/) para mais informações.
     folder_note: Pasta para arquivos carregados. Não afeta os arquivos existentes.
     imageToken: Token de Acesso Estático
     imageToken_label: Token de acesso estático é adicionado à URL dos conteúdos
@@ -2060,14 +2154,18 @@ interfaces:
     value_securely_saved: Valor secretamente salvo
     generate: Gerar token
     regenerate: Regerar token
-    generate_success_copy: Certifique-se de fazer backup e copiar o token acima. Por motivos de segurança, você não poderá visualizar o token novamente depois de salvar e sair desta página.
+    regenerate_confirm_title: Regerar token
     remove_token: Remover token
+    remove_confirm_title: Remover token
   system-raw-editor:
     system-raw-editor: Editor "Raw"
     description: Permitir valores com templates "raw" ou "mustache"
   input-password:
     input-password: Insira sua Senha
     description: Entrada de senha com alternância para ocultar o valor
+  header:
+    header: Cabeçalho
+    links: Links
 displays:
   translations:
     translations: Traduções
@@ -2282,7 +2380,10 @@ show_labels: Mostrar Rótulos
 show_legend: Mostrar Legenda
 right: Direita
 left: Esquerda
+start: Início
 donut: Rosca
+continuous: Contínuo
+gap: Vão
 panels:
   metric:
     name: Métrico
@@ -2298,6 +2399,7 @@ panels:
     value_field: Campo de Valor
     fill_type: Tipo de Preenchimento
     curve_type: Tipo de Curva
+    missing_data: Dados foram perdidos
   label:
     name: Rótulo
     description: Exibir algum texto
@@ -2348,6 +2450,7 @@ triggers:
     filter: 'Filtro (bloqueante)'
   webhook:
     name: Webhook
+    error_on_reject: Erro na Rejeição
     description: Acionado ao receber uma requisição HTTP
     method: Método
     async: Assíncrono
@@ -2369,12 +2472,20 @@ triggers:
     require_selection: Requer Seleção
 a_flow_uuid: Selecione um Fluxo para acionamento...
 any_string_or_json: Qualquer texto ou JSON...
-item_payload_placeholder: Este é o JSON utilizado para atualizar os campos do item...
-operation_variables_note: Você pode acessar dados do fluxo com variáveis como **{'{'}{'{'}$last{'}'}{'}'}**, **{'{'}{'{'}$trigger{'}'}{'}'}** e **{'{'}{'{'}$accountability{'}'}{'}'}**, ou referenciar operações prévias utilizando **{'{'}{'{'}operation_key{'}'}{'}'}**.'
+item_payload_placeholder: Este é o JSON utilizado para atualizar os campos de valor do item...
 operations:
+  ai-image:
+    background: Plano de fundo
+    emit_events: Emitir eventos
+    starting_points:
+      icon: Ícone
+  ai-text:
+    files: Arquivos
+    type_text: Texto
+    view_fields: Campos
+    view_json: JSON
   condition:
     name: Condição
-    description: Direciona um fluxo utilizando lógica Se / Se não
   exec:
     name: Executar Script
     description: Executa código arbitrário para modificação do payload
@@ -2392,7 +2503,7 @@ operations:
     query: Query
   item-read:
     name: Ler Dados
-    description: Realiza leitura de itens do banco de dados
+    description: Ler itens do banco de dados
     key: IDs
     query: Query
     emit_events: Emitir eventos
@@ -2426,6 +2537,7 @@ operations:
     name: Enviar E-mail
     description: Enviar um e-mail para uma ou mais pessoas
     to: Para
+    to_placeholder: Adicione endereços de e-mail e pressione enter...
     body: Corpo
     template: Template
     data: Dados
@@ -2458,7 +2570,6 @@ operations:
     description: Altere a carga JSON do Flow
   trigger:
     name: Ativar Fluxo
-    description: Passar estes dados para outro fluxo
     flows: Fluxos
     flow: Fluxo
     data: Dados
@@ -2507,8 +2618,15 @@ series_grouping: Agrupamento de Série
 date_precision: Precisão de Data
 export_dashboard: Exportar Painel
 duplicate_dashboard: Duplicar Painel
+duplicate_policy: Duplicar Política
 search_dashboard: Procurar Painel...
 search_flow: Procurar Fluxo...
 percent: Porcentagem
 show_password: Mostrar senha
 hide_password: Ocultar Senha
+license_grace_key_modal:
+  optional: Opcional
+accepted: Aceitado
+text_direction_auto: Automático (Adequar o Idioma)
+text_direction_ltr: Da Esquerda para a Direita (EPD)
+set_to_now: Definir como Agora

@@ -1,11 +1,11 @@
-import type { Accountability, Query } from '@directus/types';
 import type { IncomingMessage } from 'http';
 import type internal from 'stream';
+import type { Accountability, Query } from '@directus/types';
 import type { WebSocket } from 'ws';
 import type { AuthMode } from './messages.js';
 
 export type AuthenticationState = {
-	accountability: Accountability | null;
+	accountability: Accountability;
 	expires_at: number | null;
 	refresh_token?: string;
 };
@@ -33,6 +33,7 @@ export type UpgradeContext = {
 	request: IncomingMessage;
 	socket: internal.Duplex;
 	head: Buffer;
+	accountabilityOverrides: Pick<Accountability, 'ip' | 'userAgent' | 'origin'>;
 };
 
 export type GraphQLSocket = {

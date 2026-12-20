@@ -13,4 +13,10 @@ export type Accountability = {
 	ip: string | null;
 	userAgent?: string;
 	origin?: string;
+	session?: string;
+	oauth?: {
+		client: string;
+		scopes: string[];
+		aud: string[];
+	};
 };

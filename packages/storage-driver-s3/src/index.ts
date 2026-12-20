@@ -1,13 +1,19 @@
+import fs, { promises as fsProm } from 'node:fs';
+import { Agent as HttpAgent, type AgentOptions as HttpAgentOptions } from 'node:http';
+import { Agent as HttpsAgent } from 'node:https';
+import os from 'node:os';
+import { join } from 'node:path';
+import stream, { type Readable, promises as streamProm } from 'node:stream';
 import type {
 	CompletedPart,
 	CopyObjectCommandInput,
+	CreateMultipartUploadCommandInput,
 	GetObjectCommandInput,
 	ListObjectsV2CommandInput,
 	ObjectCannedACL,
 	Part,
 	PutObjectCommandInput,
 	S3ClientConfig,
-	ServerSideEncryption,
 } from '@aws-sdk/client-s3';
 import {
 	AbortMultipartUploadCommand,
@@ -21,22 +27,18 @@ import {
 	ListObjectsV2Command,
 	ListPartsCommand,
 	S3Client,
+	ServerSideEncryption,
 	UploadPartCommand,
 } from '@aws-sdk/client-s3';
 import { Upload } from '@aws-sdk/lib-storage';
-import type { ChunkedUploadContext, ReadOptions, TusDriver } from '@directus/storage';
+import type { TusDriver } from '@directus/storage';
+import type { ChunkedUploadContext, ReadOptions } from '@directus/types';
 import { normalizePath } from '@directus/utils';
 import { isReadableStream } from '@directus/utils/node';
 import { Permit, Semaphore } from '@shopify/semaphore';
 import { NodeHttpHandler } from '@smithy/node-http-handler';
 import { ERRORS, StreamSplitter, TUS_RESUMABLE } from '@tus/utils';
-import ms from 'ms';
-import fs, { promises as fsProm } from 'node:fs';
-import { Agent as HttpAgent } from 'node:http';
-import { Agent as HttpsAgent } from 'node:https';
-import os from 'node:os';
-import { join } from 'node:path';
-import stream, { promises as streamProm, type Readable } from 'node:stream';
+import ms, { type StringValue } from 'ms';
 
 export type DriverS3Config = {
 	root?: string;
@@ -45,6 +47,7 @@ export type DriverS3Config = {
 	bucket: string;
 	acl?: ObjectCannedACL;
 	serverSideEncryption?: ServerSideEncryption;
+	serverSideEncryptionKmsKeyId?: string;
 	endpoint?: string;
 	region?: string;
 	forcePathStyle?: boolean;
@@ -56,6 +59,11 @@ export type DriverS3Config = {
 	maxSockets?: number;
 	keepAlive?: boolean;
 };
+
+export const kmsKeyIdCheck = [
+	ServerSideEncryption.aws_kms,
+	ServerSideEncryption.aws_kms_dsse,
+] as ServerSideEncryption[];
 
 export class DriverS3 implements TusDriver {
 	private config: DriverS3Config;
@@ -84,17 +92,31 @@ export class DriverS3 implements TusDriver {
 		 * often in rapid succession, hitting the maxSockets limit of 50.
 		 * The requestHandler is customized to get around this.
 		 */
-		const connectionTimeout = ms(String(this.config.connectionTimeout ?? 5000));
-		const socketTimeout = ms(String(this.config.socketTimeout ?? 120000));
+		const connectionTimeout = ms(String(this.config.connectionTimeout ?? 5000) as StringValue);
+		const socketTimeout = ms(String(this.config.socketTimeout ?? 120000) as StringValue);
 		const maxSockets = this.config.maxSockets ?? 500;
 		const keepAlive = this.config.keepAlive ?? true;
+
+		/*
+		 * Only hand the proxy variables to the agents, not the whole environment.
+		 * HTTPS requests fall back to HTTP_PROXY when HTTPS_PROXY isn't set
+		 */
+		const getEnv = (key: string) => process.env[key] || process.env[key.toLowerCase()];
+
+		const proxyEnv = {
+			HTTP_PROXY: getEnv('HTTP_PROXY'),
+			HTTPS_PROXY: getEnv('HTTPS_PROXY') || getEnv('HTTP_PROXY'),
+			NO_PROXY: getEnv('NO_PROXY'),
+		};
+
+		const agentOptions: HttpAgentOptions = { maxSockets, keepAlive, proxyEnv };
 
 		const s3ClientConfig: S3ClientConfig = {
 			requestHandler: new NodeHttpHandler({
 				connectionTimeout,
 				socketTimeout,
-				httpAgent: new HttpAgent({ maxSockets, keepAlive }),
-				httpsAgent: new HttpsAgent({ maxSockets, keepAlive }),
+				httpAgent: new HttpAgent(agentOptions),
+				httpsAgent: new HttpsAgent(agentOptions),
 			}),
 		};
 
@@ -156,7 +178,10 @@ export class DriverS3 implements TusDriver {
 		return stream as Readable;
 	}
 
-	async stat(filepath: string) {
+	async stat(filepath: string): Promise<{
+		size: number;
+		modified: Date;
+	}> {
 		const { ContentLength, LastModified } = await this.client.send(
 			new HeadObjectCommand({
 				Key: this.fullPath(filepath),
@@ -170,21 +195,24 @@ export class DriverS3 implements TusDriver {
 		};
 	}
 
-	async exists(filepath: string) {
+	async exists(filepath: string): Promise<boolean> {
 		try {
 			await this.stat(filepath);
 			return true;
-		} catch {
-			return false;
+		} catch (error) {
+			// A HEAD response has no body, so 404 is the only answer that confirms the object is missing
+			if ((error as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode === 404) return false;
+
+			throw error;
 		}
 	}
 
-	async move(src: string, dest: string) {
+	async move(src: string, dest: string): Promise<void> {
 		await this.copy(src, dest);
 		await this.delete(src);
 	}
 
-	async copy(src: string, dest: string) {
+	async copy(src: string, dest: string): Promise<void> {
 		const params: CopyObjectCommandInput = {
 			Key: this.fullPath(dest),
 			Bucket: this.config.bucket,
@@ -193,6 +221,10 @@ export class DriverS3 implements TusDriver {
 
 		if (this.config.serverSideEncryption) {
 			params.ServerSideEncryption = this.config.serverSideEncryption;
+
+			if (kmsKeyIdCheck.includes(this.config.serverSideEncryption) && this.config.serverSideEncryptionKmsKeyId) {
+				params.SSEKMSKeyId = this.config.serverSideEncryptionKmsKeyId;
+			}
 		}
 
 		if (this.config.acl) {
@@ -202,7 +234,7 @@ export class DriverS3 implements TusDriver {
 		await this.client.send(new CopyObjectCommand(params));
 	}
 
-	async write(filepath: string, content: Readable, type?: string) {
+	async write(filepath: string, content: Readable, type?: string): Promise<void> {
 		const params: PutObjectCommandInput = {
 			Key: this.fullPath(filepath),
 			Body: content,
@@ -219,6 +251,10 @@ export class DriverS3 implements TusDriver {
 
 		if (this.config.serverSideEncryption) {
 			params.ServerSideEncryption = this.config.serverSideEncryption;
+
+			if (kmsKeyIdCheck.includes(this.config.serverSideEncryption) && this.config.serverSideEncryptionKmsKeyId) {
+				params.SSEKMSKeyId = this.config.serverSideEncryptionKmsKeyId;
+			}
 		}
 
 		const upload = new Upload({
@@ -229,11 +265,11 @@ export class DriverS3 implements TusDriver {
 		await upload.done();
 	}
 
-	async delete(filepath: string) {
+	async delete(filepath: string): Promise<void> {
 		await this.client.send(new DeleteObjectCommand({ Key: this.fullPath(filepath), Bucket: this.config.bucket }));
 	}
 
-	async *list(prefix = '') {
+	async *list(prefix = ''): AsyncGenerator<string, void, unknown> {
 		let Prefix = this.fullPath(prefix);
 
 		// Current dir (`.`) isn't known to S3, needs to be an empty prefix instead
@@ -272,26 +308,36 @@ export class DriverS3 implements TusDriver {
 
 	// TUS implementation based on https://github.com/tus/tus-node-server
 
-	get tusExtensions() {
+	get tusExtensions(): string[] {
 		return ['creation', 'termination', 'expiration'];
 	}
 
 	async createChunkedUpload(filepath: string, context: ChunkedUploadContext): Promise<ChunkedUploadContext> {
-		const command = new CreateMultipartUploadCommand({
+		const params: CreateMultipartUploadCommandInput = {
 			Bucket: this.config.bucket,
 			Key: this.fullPath(filepath),
 			Metadata: { 'tus-version': TUS_RESUMABLE },
 			...(context.metadata?.['contentType']
 				? {
 						ContentType: context.metadata['contentType'],
-				  }
+					}
 				: {}),
 			...(context.metadata?.['cacheControl']
 				? {
 						CacheControl: context.metadata['cacheControl'],
-				  }
+					}
 				: {}),
-		});
+		};
+
+		if (this.config.serverSideEncryption) {
+			params.ServerSideEncryption = this.config.serverSideEncryption;
+
+			if (kmsKeyIdCheck.includes(this.config.serverSideEncryption) && this.config.serverSideEncryptionKmsKeyId) {
+				params.SSEKMSKeyId = this.config.serverSideEncryptionKmsKeyId;
+			}
+		}
+
+		const command = new CreateMultipartUploadCommand(params);
 
 		const res = await this.client.send(command);
 

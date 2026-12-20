@@ -1,23 +1,29 @@
+import type { ServerResponse } from 'http';
+import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import path from 'path';
 import { useEnv } from '@directus/env';
 import { InvalidPayloadError, ServiceUnavailableError } from '@directus/errors';
 import { handlePressure } from '@directus/pressure';
 import cookieParser from 'cookie-parser';
 import type { Request, RequestHandler, Response } from 'express';
 import express from 'express';
-import type { ServerResponse } from 'http';
 import { merge } from 'lodash-es';
-import { readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
-import path from 'path';
 import qs from 'qs';
+import { aiRouter } from './ai/chat/router.js';
+import { initAIDevTools } from './ai/devtools/index.js';
+import { aiFilesRouter } from './ai/files/router.js';
+import { initAITelemetry } from './ai/telemetry/index.js';
 import { registerAuthProviders } from './auth.js';
-import activityRouter from './controllers/activity.js';
 import accessRouter from './controllers/access.js';
+import activityRouter from './controllers/activity.js';
 import assetsRouter from './controllers/assets.js';
 import authRouter from './controllers/auth.js';
 import collectionsRouter from './controllers/collections.js';
 import commentsRouter from './controllers/comments.js';
 import dashboardsRouter from './controllers/dashboards.js';
+import deploymentWebhookRouter from './controllers/deployment-webhooks.js';
+import deploymentRouter from './controllers/deployment.js';
 import extensionsRouter from './controllers/extensions.js';
 import fieldsRouter from './controllers/fields.js';
 import filesRouter from './controllers/files.js';
@@ -25,6 +31,11 @@ import flowsRouter from './controllers/flows.js';
 import foldersRouter from './controllers/folders.js';
 import graphqlRouter from './controllers/graphql.js';
 import itemsRouter from './controllers/items.js';
+import licenseRouter from './controllers/license.js';
+import mcpRouter from './controllers/mcp/index.js';
+import mcpOAuthClientsRouter from './controllers/mcp/oauth-clients.js';
+import { mcpOAuthProtectedRouter, mcpOAuthPublicRouter } from './controllers/mcp/oauth.js';
+import metricsRouter from './controllers/metrics.js';
 import notFoundHandler from './controllers/not-found.js';
 import notificationsRouter from './controllers/notifications.js';
 import operationsRouter from './controllers/operations.js';
@@ -44,29 +55,35 @@ import tusRouter from './controllers/tus.js';
 import usersRouter from './controllers/users.js';
 import utilsRouter from './controllers/utils.js';
 import versionsRouter from './controllers/versions.js';
-import webhooksRouter from './controllers/webhooks.js';
-import retentionSchedule from './schedules/retention.js';
-import telemetrySchedule from './schedules/telemetry.js';
-import tusSchedule from './schedules/tus.js';
 import {
 	isInstalled,
 	validateDatabaseConnection,
 	validateDatabaseExtensions,
 	validateMigrations,
 } from './database/index.js';
+import { ensureDeploymentWebhooks, registerDeploymentDrivers } from './deployment.js';
 import emitter from './emitter.js';
 import { getExtensionManager } from './extensions/index.js';
 import { getFlowManager } from './flows.js';
+import { getEntitlementManager, getLicenseManager } from './license/index.js';
 import { createExpressLogger, useLogger } from './logger/index.js';
 import authenticate from './middleware/authenticate.js';
 import cache from './middleware/cache.js';
 import cors from './middleware/cors.js';
 import { errorHandler } from './middleware/error-handler.js';
 import extractToken from './middleware/extract-token.js';
+import mcpOAuthGuard from './middleware/mcp-oauth-guard.js';
 import rateLimiterGlobal from './middleware/rate-limiter-global.js';
 import rateLimiter from './middleware/rate-limiter-ip.js';
+import requestCounter from './middleware/request-counter.js';
 import sanitizeQuery from './middleware/sanitize-query.js';
 import schema from './middleware/schema.js';
+import metricsSchedule from './schedules/metrics.js';
+import scheduleOAuthCleanup from './schedules/oauth-cleanup.js';
+import projectSchedule from './schedules/project.js';
+import retentionSchedule from './schedules/retention.js';
+import telemetrySchedule from './schedules/telemetry.js';
+import tusSchedule from './schedules/tus.js';
 import { getConfigFromEnv } from './utils/get-config-from-env.js';
 import { Url } from './utils/url.js';
 import { validateStorage } from './utils/validate-storage.js';
@@ -89,20 +106,38 @@ export default async function createApp(): Promise<express.Application> {
 		logger.warn(`Database migrations have not all been run`);
 	}
 
-	if (!env['SECRET']) {
+	if (!env.SECRET) {
 		logger.warn(
 			`"SECRET" env variable is missing. Using a random value instead. Tokens will not persist between restarts. This is not appropriate for production usage.`,
 		);
 	}
 
-	if (!new Url(env['PUBLIC_URL'] as string).isAbsolute()) {
+	if (typeof env.SECRET === 'string' && Buffer.byteLength(env.SECRET) < 32) {
+		logger.warn(
+			'"SECRET" env variable is shorter than 32 bytes which is insecure. This is not appropriate for production usage.',
+		);
+	}
+
+	if (!new Url(env.PUBLIC_URL).isAbsolute()) {
 		logger.warn('"PUBLIC_URL" should be a full URL');
+	}
+
+	if (env.MCP_OAUTH_ENABLED === true && env.MCP_ENABLED === false) {
+		logger.warn('MCP_OAUTH_ENABLED requires MCP_ENABLED=true. OAuth disabled.');
+		env.MCP_OAUTH_ENABLED = false;
 	}
 
 	await validateDatabaseExtensions();
 	await validateStorage();
 
+	const licenseManager = getLicenseManager();
+
+	await licenseManager.initialize();
+	getEntitlementManager().initialize();
+
 	await registerAuthProviders();
+	registerDeploymentDrivers();
+	await ensureDeploymentWebhooks();
 
 	const extensionManager = getExtensionManager();
 	const flowManager = getFlowManager();
@@ -113,25 +148,31 @@ export default async function createApp(): Promise<express.Application> {
 	const app = express();
 
 	app.disable('x-powered-by');
-	app.set('trust proxy', env['IP_TRUST_PROXY']);
-	app.set('query parser', (str: string) => qs.parse(str, { depth: 10 }));
+	app.set('trust proxy', env.IP_TRUST_PROXY);
 
-	if (env['PRESSURE_LIMITER_ENABLED']) {
-		const sampleInterval = Number(env['PRESSURE_LIMITER_SAMPLE_INTERVAL']);
+	app.set('query parser', (str: string) =>
+		qs.parse(str, {
+			depth: env.QUERYSTRING_MAX_PARSE_DEPTH,
+			arrayLimit: env.QUERYSTRING_ARRAY_LIMIT,
+		}),
+	);
 
-		if (Number.isNaN(sampleInterval) === true || Number.isFinite(sampleInterval) === false) {
+	if (env.PRESSURE_LIMITER_ENABLED) {
+		const sampleInterval = env.PRESSURE_LIMITER_SAMPLE_INTERVAL;
+
+		if (Number.isFinite(sampleInterval) === false) {
 			throw new Error(`Invalid value for PRESSURE_LIMITER_SAMPLE_INTERVAL environment variable`);
 		}
 
 		app.use(
 			handlePressure({
 				sampleInterval,
-				maxEventLoopUtilization: env['PRESSURE_LIMITER_MAX_EVENT_LOOP_UTILIZATION'] as number,
-				maxEventLoopDelay: env['PRESSURE_LIMITER_MAX_EVENT_LOOP_DELAY'] as number,
-				maxMemoryRss: env['PRESSURE_LIMITER_MAX_MEMORY_RSS'] as number,
-				maxMemoryHeapUsed: env['PRESSURE_LIMITER_MAX_MEMORY_HEAP_USED'] as number,
+				maxEventLoopUtilization: env.PRESSURE_LIMITER_MAX_EVENT_LOOP_UTILIZATION,
+				maxEventLoopDelay: env.PRESSURE_LIMITER_MAX_EVENT_LOOP_DELAY,
+				maxMemoryRss: env.PRESSURE_LIMITER_MAX_MEMORY_RSS || undefined,
+				maxMemoryHeapUsed: env.PRESSURE_LIMITER_MAX_MEMORY_HEAP_USED || undefined,
 				error: new ServiceUnavailableError({ service: 'api', reason: 'Under pressure' }),
-				retryAfter: env['PRESSURE_LIMITER_RETRY_AFTER'] as string,
+				retryAfter: env.PRESSURE_LIMITER_RETRY_AFTER || undefined,
 			}),
 		);
 	}
@@ -169,8 +210,16 @@ export default async function createApp(): Promise<express.Application> {
 		),
 	);
 
+	if (env.CROSS_ORIGIN_OPENER_POLICY_ENABLED) {
+		app.use(
+			helmet.crossOriginOpenerPolicy({
+				policy: env.CROSS_ORIGIN_OPENER_POLICY as 'same-origin' | 'same-origin-allow-popups' | 'unsafe-none',
+			}),
+		);
+	}
+
 	if (env['HSTS_ENABLED']) {
-		app.use(helmet.hsts(getConfigFromEnv('HSTS_', ['HSTS_ENABLED'])));
+		app.use(helmet.hsts(getConfigFromEnv('HSTS_', { omitPrefix: 'HSTS_ENABLED' })));
 	}
 
 	await emitter.emitInit('app.before', { app });
@@ -184,14 +233,17 @@ export default async function createApp(): Promise<express.Application> {
 		next();
 	});
 
-	if (env['CORS_ENABLED'] === true) {
+	if (env.CORS_ENABLED) {
 		app.use(cors);
 	}
 
 	app.use((req, res, next) => {
 		(
 			express.json({
-				limit: env['MAX_PAYLOAD_SIZE'] as string,
+				limit: env.MAX_PAYLOAD_SIZE,
+				verify: (req, _res, buf) => {
+					(req as any).rawBody = buf;
+				},
 			}) as RequestHandler
 		)(req, res, (err: any) => {
 			if (err) {
@@ -207,8 +259,8 @@ export default async function createApp(): Promise<express.Application> {
 	app.use(extractToken);
 
 	app.get('/', (_req, res, next) => {
-		if (env['ROOT_REDIRECT']) {
-			res.redirect(env['ROOT_REDIRECT'] as string);
+		if (env.ROOT_REDIRECT) {
+			res.redirect(env.ROOT_REDIRECT);
 		} else {
 			next();
 		}
@@ -217,12 +269,12 @@ export default async function createApp(): Promise<express.Application> {
 	app.get('/robots.txt', (_, res) => {
 		res.set('Content-Type', 'text/plain');
 		res.status(200);
-		res.send(env['ROBOTS_TXT']);
+		res.send(env.ROBOTS_TXT);
 	});
 
-	if (env['SERVE_APP']) {
+	if (env.SERVE_APP) {
 		const adminPath = require.resolve('@directus/app');
-		const adminUrl = new Url(env['PUBLIC_URL'] as string).addPath('admin');
+		const adminUrl = new Url(env.PUBLIC_URL).addPath('admin');
 
 		const embeds = extensionManager.getEmbeds();
 
@@ -251,23 +303,37 @@ export default async function createApp(): Promise<express.Application> {
 	}
 
 	// use the rate limiter - all routes for now
-	if (env['RATE_LIMITER_GLOBAL_ENABLED'] === true) {
+	if (env.RATE_LIMITER_GLOBAL_ENABLED) {
 		app.use(rateLimiterGlobal);
 	}
 
-	if (env['RATE_LIMITER_ENABLED'] === true) {
+	if (env.RATE_LIMITER_ENABLED) {
 		app.use(rateLimiter);
 	}
 
 	app.get('/server/ping', (_req, res) => res.send('pong'));
 
+	// Public webhook endpoint (signature-verified by the provider)
+	app.use('/deployments/webhooks', deploymentWebhookRouter);
+
+	if (env.MCP_OAUTH_ENABLED) {
+		app.use(mcpOAuthPublicRouter);
+	}
+
 	app.use(authenticate);
+	app.use(mcpOAuthGuard);
+
+	if (env.MCP_OAUTH_ENABLED) {
+		app.use(mcpOAuthProtectedRouter);
+	}
+
+	app.use(schema);
 
 	app.use(sanitizeQuery);
 
-	app.use(cache);
+	app.use(requestCounter);
 
-	app.use(schema);
+	app.use(cache);
 
 	await emitter.emitInit('middlewares.after', { app });
 
@@ -283,10 +349,11 @@ export default async function createApp(): Promise<express.Application> {
 	app.use('/collections', collectionsRouter);
 	app.use('/comments', commentsRouter);
 	app.use('/dashboards', dashboardsRouter);
+	app.use('/deployments', deploymentRouter);
 	app.use('/extensions', extensionsRouter);
 	app.use('/fields', fieldsRouter);
 
-	if (env['TUS_ENABLED'] === true) {
+	if (env.TUS_ENABLED) {
 		app.use('/files/tus', tusRouter);
 	}
 
@@ -294,6 +361,23 @@ export default async function createApp(): Promise<express.Application> {
 	app.use('/flows', flowsRouter);
 	app.use('/folders', foldersRouter);
 	app.use('/items', itemsRouter);
+	app.use('/license', licenseRouter);
+
+	if (env.MCP_ENABLED) {
+		app.use('/mcp', mcpRouter);
+	}
+
+	if (env.AI_ENABLED) {
+		await initAIDevTools();
+		await initAITelemetry();
+		app.use('/ai', aiRouter);
+		app.use('/ai/files', aiFilesRouter);
+	}
+
+	if (env.METRICS_ENABLED) {
+		app.use('/metrics', metricsRouter);
+	}
+
 	app.use('/notifications', notificationsRouter);
 	app.use('/operations', operationsRouter);
 	app.use('/panels', panelsRouter);
@@ -304,6 +388,11 @@ export default async function createApp(): Promise<express.Application> {
 	app.use('/relations', relationsRouter);
 	app.use('/revisions', revisionsRouter);
 	app.use('/roles', rolesRouter);
+
+	if (env.MCP_OAUTH_ENABLED) {
+		app.use('/mcp-oauth/clients', mcpOAuthClientsRouter);
+	}
+
 	app.use('/schema', schemaRouter);
 	app.use('/server', serverRouter);
 	app.use('/settings', settingsRouter);
@@ -311,7 +400,6 @@ export default async function createApp(): Promise<express.Application> {
 	app.use('/users', usersRouter);
 	app.use('/utils', utilsRouter);
 	app.use('/versions', versionsRouter);
-	app.use('/webhooks', webhooksRouter);
 
 	// Register custom endpoints
 	await emitter.emitInit('routes.custom.before', { app });
@@ -326,6 +414,13 @@ export default async function createApp(): Promise<express.Application> {
 	await retentionSchedule();
 	await telemetrySchedule();
 	await tusSchedule();
+	await metricsSchedule();
+	await projectSchedule();
+	await licenseManager.scheduleCheck();
+
+	if (env.MCP_OAUTH_ENABLED) {
+		await scheduleOAuthCleanup();
+	}
 
 	await emitter.emitInit('app.after', { app });
 

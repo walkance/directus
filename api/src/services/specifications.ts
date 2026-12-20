@@ -1,9 +1,17 @@
+import { createHash } from 'node:crypto';
 import { useEnv } from '@directus/env';
 import formatTitle from '@directus/format-title';
 import { spec } from '@directus/specs';
 import { isSystemCollection } from '@directus/system-data';
-import type { Accountability, FieldOverview, Permission, SchemaOverview, Type } from '@directus/types';
-import { version } from 'directus/version';
+import type {
+	AbstractServiceOptions,
+	Accountability,
+	FieldOverview,
+	Permission,
+	SchemaOverview,
+	Type,
+} from '@directus/types';
+import { getRelation, getRelationType } from '@directus/utils';
 import type { Knex } from 'knex';
 import { cloneDeep, mergeWith } from 'lodash-es';
 import type {
@@ -19,12 +27,11 @@ import getDatabase from '../database/index.js';
 import { fetchPermissions } from '../permissions/lib/fetch-permissions.js';
 import { fetchPolicies } from '../permissions/lib/fetch-policies.js';
 import { fetchAllowedFieldMap } from '../permissions/modules/fetch-allowed-field-map/fetch-allowed-field-map.js';
-import type { AbstractServiceOptions } from '../types/index.js';
-import { getRelationType } from '../utils/get-relation-type.js';
 import { reduceSchema } from '../utils/reduce-schema.js';
 import { GraphQLService } from './graphql/index.js';
+import { getSpecFingerprint } from './specifications/get-spec-fingerprint.js';
 
-const env = useEnv();
+const { PUBLIC_URL } = useEnv();
 
 export class SpecificationService {
 	accountability: Accountability | null;
@@ -84,11 +91,15 @@ class OASSpecsService implements SpecificationSubService {
 		}
 
 		const tags = await this.generateTags(schemaForSpec);
-		const paths = await this.generatePaths(permissions, tags);
+		const paths = await this.generatePaths(schemaForSpec, permissions, tags);
 		const components = await this.generateComponents(schemaForSpec, tags);
 
-		const isDefaultPublicUrl = env['PUBLIC_URL'] === '/';
-		const url = isDefaultPublicUrl && host ? host : (env['PUBLIC_URL'] as string);
+		const isDefaultPublicUrl = PUBLIC_URL === '/';
+		const url = isDefaultPublicUrl && host ? host : PUBLIC_URL;
+
+		const hashedVersion = createHash('sha256')
+			.update(getSpecFingerprint(schemaForSpec, permissions, tags))
+			.digest('hex');
 
 		const spec: OpenAPIObject = {
 			openapi: '3.0.1',
@@ -96,7 +107,7 @@ class OASSpecsService implements SpecificationSubService {
 				title: 'Dynamic API Specification',
 				description:
 					'This is a dynamically generated API specification for all endpoints existing on the current project.',
-				version: version,
+				version: hashedVersion,
 			},
 			servers: [
 				{
@@ -159,7 +170,11 @@ class OASSpecsService implements SpecificationSubService {
 		return tags.filter((tag) => tag.name !== 'Items');
 	}
 
-	private async generatePaths(permissions: Permission[], tags: OpenAPIObject['tags']): Promise<OpenAPIObject['paths']> {
+	private async generatePaths(
+		schema: SchemaOverview,
+		permissions: Permission[],
+		tags: OpenAPIObject['tags'],
+	): Promise<OpenAPIObject['paths']> {
 		const paths: OpenAPIObject['paths'] = {};
 
 		if (!tags) return paths;
@@ -244,7 +259,7 @@ class OASSpecsService implements SpecificationSubService {
 														},
 													},
 												},
-										  },
+											},
 									responses: {
 										'200': {
 											description: 'Successful request',
@@ -255,15 +270,20 @@ class OASSpecsService implements SpecificationSubService {
 															'application/json': {
 																schema: {
 																	properties: {
-																		data: {
-																			items: {
-																				$ref: `#/components/schemas/${tag.name}`,
-																			},
-																		},
+																		data: schema.collections[collection]?.singleton
+																			? {
+																					$ref: `#/components/schemas/${tag.name}`,
+																				}
+																			: {
+																					type: 'array',
+																					items: {
+																						$ref: `#/components/schemas/${tag.name}`,
+																					},
+																				},
 																	},
 																},
 															},
-													  },
+														},
 										},
 									},
 								},
@@ -292,7 +312,7 @@ class OASSpecsService implements SpecificationSubService {
 														},
 													},
 												},
-										  },
+											},
 									responses: {
 										'200': {
 											content:
@@ -308,7 +328,7 @@ class OASSpecsService implements SpecificationSubService {
 																	},
 																},
 															},
-													  },
+														},
 										},
 									},
 								},
@@ -447,11 +467,7 @@ class OASSpecsService implements SpecificationSubService {
 			propertyObject.description = field.note;
 		}
 
-		const relation = schema.relations.find(
-			(relation) =>
-				(relation.collection === collection && relation.field === field.field) ||
-				(relation.related_collection === collection && relation.meta?.one_field === field.field),
-		);
+		const relation = getRelation(schema.relations, collection, field.field);
 
 		if (!relation) {
 			propertyObject = {
@@ -463,6 +479,7 @@ class OASSpecsService implements SpecificationSubService {
 				relation,
 				field: field.field,
 				collection: collection,
+				useA2O: true,
 			});
 
 			if (relationType === 'm2o') {

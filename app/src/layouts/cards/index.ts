@@ -1,32 +1,42 @@
-import { useRelationsStore } from '@/stores/relations';
-import { adjustFieldsForDisplays } from '@/utils/adjust-fields-for-displays';
-import { formatItemsCountPaginated } from '@/utils/format-items-count';
-import { getItemRoute } from '@/utils/get-route';
-import { saveAsCSV } from '@/utils/save-as-csv';
-import { syncRefProperty } from '@/utils/sync-ref-property';
 import { useCollection, useItems, useSync } from '@directus/composables';
+import { isPublishedVersionKey } from '@directus/constants';
 import { defineLayout } from '@directus/extensions';
 import { getFieldsFromTemplate } from '@directus/utils';
-import { clone } from 'lodash';
+import { clone } from 'lodash-es';
 import { computed, ref, toRefs } from 'vue';
 import { useI18n } from 'vue-i18n';
 import CardsActions from './actions.vue';
 import CardsLayout from './cards.vue';
 import CardsOptions from './options.vue';
 import { LayoutOptions, LayoutQuery } from './types';
+import { useAiToolsStore } from '@/ai/stores/use-ai-tools';
+import { useLayoutClickHandler } from '@/composables/use-layout-click-handler';
+import { useVersionQuery } from '@/composables/use-version-query';
+import { useRelationsStore } from '@/stores/relations';
+import { adjustFieldsForDisplays } from '@/utils/adjust-fields-for-displays';
+import { formatItemsCountPaginated } from '@/utils/format-items-count';
+import { saveAsCSV } from '@/utils/save-as-csv';
+import { syncRefProperty } from '@/utils/sync-ref-property';
 
 export default defineLayout<LayoutOptions, LayoutQuery>({
 	id: 'cards',
 	name: '$t:layouts.cards.cards',
 	icon: 'grid_view',
 	component: CardsLayout,
-	headerShadow: false,
 	slots: {
 		options: CardsOptions,
 		sidebar: () => undefined,
 		actions: CardsActions,
 	},
 	setup(props, { emit }) {
+		const toolsStore = useAiToolsStore();
+
+		toolsStore.onSystemToolResult((tool, input) => {
+			if (tool === 'items' && input.collection === collection.value) {
+				refresh();
+			}
+		});
+
 		const { t, n } = useI18n();
 		const relationsStore = useRelationsStore();
 
@@ -36,7 +46,12 @@ export default defineLayout<LayoutOptions, LayoutQuery>({
 
 		const { collection, filter, search, filterSystem, filterUser } = toRefs(props);
 
+		const routeVersionKey = useVersionQuery();
+		const versionKey = computed(() => (props.selectMode ? null : routeVersionKey.value));
+
 		const { info, primaryKeyField, fields: fieldsInCollection } = useCollection(collection);
+
+		const { onClick } = useLayoutClickHandler({ props, selection, primaryKeyField, versionKey });
 
 		const fileFields = computed(() => {
 			return fieldsInCollection.value.filter((field) => {
@@ -57,16 +72,38 @@ export default defineLayout<LayoutOptions, LayoutQuery>({
 		const { size, icon, imageSource, title, subtitle, imageFit } = useLayoutOptions();
 		const { sort, limit, page, fields } = useLayoutQuery();
 
-		const { items, loading, error, totalPages, itemCount, totalCount, getItems, getTotalCount, getItemCount } =
-			useItems(collection, {
-				sort,
-				limit,
-				page,
-				fields,
-				filter,
-				search,
-				filterSystem,
-			});
+		const {
+			items,
+			loading,
+			loadingItemCount,
+			error,
+			totalPages,
+			itemCount,
+			totalCount,
+			getItems,
+			getTotalCount,
+			getItemCount,
+		} = useItems(collection, {
+			sort,
+			limit,
+			page,
+			fields,
+			filter,
+			search,
+			filterSystem,
+			version: versionKey,
+		});
+
+		const isVersion = computed(() => !!versionKey.value && !isPublishedVersionKey(versionKey.value));
+
+		const itemsOrVersions = computed(() => {
+			if (!isVersion.value) return items.value;
+
+			return items.value.map((item: Record<string, any>) => ({
+				...item,
+				_versionId: item.$meta?.version_id ?? null,
+			}));
+		});
 
 		const showingCount = computed(() => {
 			// Don't show count if there are no items
@@ -90,8 +127,9 @@ export default defineLayout<LayoutOptions, LayoutQuery>({
 		});
 
 		return {
-			items,
+			items: itemsOrVersions,
 			loading,
+			loadingItemCount,
 			error,
 			totalPages,
 			page,
@@ -107,7 +145,7 @@ export default defineLayout<LayoutOptions, LayoutQuery>({
 			imageSource,
 			title,
 			subtitle,
-			getLinkForItem,
+			onClick,
 			imageFit,
 			sort,
 			info,
@@ -120,6 +158,7 @@ export default defineLayout<LayoutOptions, LayoutQuery>({
 			filterUser,
 			search,
 			download,
+			versionKey,
 		};
 
 		async function resetPresetAndRefresh() {
@@ -129,8 +168,8 @@ export default defineLayout<LayoutOptions, LayoutQuery>({
 
 		function refresh() {
 			getItems();
-			getTotalCount();
-			getItemCount();
+			getTotalCount(true);
+			getItemCount(true);
 		}
 
 		function download() {
@@ -206,13 +245,13 @@ export default defineLayout<LayoutOptions, LayoutQuery>({
 			return { sort, limit, page, fields };
 		}
 
-		function getLinkForItem(item: Record<string, any>) {
-			if (!primaryKeyField.value) return;
-
-			return getItemRoute(props.collection, item[primaryKeyField.value.field]);
-		}
-
 		function selectAll() {
+			if (isVersion.value) {
+				selection.value = items.value.map((item) => item.$meta?.version_id).filter((id): id is string => !!id);
+
+				return;
+			}
+
 			if (!primaryKeyField.value) return;
 			const pk = primaryKeyField.value;
 			selection.value = clone(items.value).map((item) => item[pk.field]);

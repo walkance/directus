@@ -1,14 +1,16 @@
-import { useExtension } from '@/composables/use-extension';
-import { useFieldsStore } from '@/stores/fields';
-import { useRelationsStore } from '@/stores/relations';
-import { adjustFieldsForDisplays } from '@/utils/adjust-fields-for-displays';
-import { getRelatedCollection } from '@/utils/get-related-collection';
-import { renderPlainStringTemplate } from '@/utils/render-string-template';
+import { RELATIONAL_TYPES } from '@directus/constants';
 import { defineDisplay } from '@directus/extensions';
 import type { Field } from '@directus/types';
 import { getFieldsFromTemplate } from '@directus/utils';
-import { get, set } from 'lodash';
+import { get, set } from 'lodash-es';
+import { getM2AFields } from './m2a';
 import DisplayRelatedValues from './related-values.vue';
+import { useExtension } from '@/composables/use-extension';
+import { getRelationM2A } from '@/composables/use-relation-m2a';
+import { useFieldsStore } from '@/stores/fields';
+import { adjustFieldsForDisplays } from '@/utils/adjust-fields-for-displays';
+import { getRelatedCollection } from '@/utils/get-related-collection';
+import { renderPlainStringTemplate } from '@/utils/render-string-template';
 
 type Options = {
 	template: string;
@@ -31,14 +33,14 @@ export default defineDisplay({
 							text: '$t:displays.related-values.display_template_configure_notice',
 						},
 						width: 'full',
-				  }
+					}
 				: {
 						interface: 'system-display-template',
 						options: {
 							collectionName: relatedCollection,
 						},
 						width: 'full',
-				  };
+					};
 
 		return [
 			{
@@ -88,7 +90,7 @@ export default defineDisplay({
 						interfaceOptions: field?.meta?.options ?? {},
 						field: field ?? undefined,
 						collection: collection,
-				  })
+					})
 				: fieldValue;
 
 			set(stringValues, key, stringValue);
@@ -97,13 +99,18 @@ export default defineDisplay({
 		return renderPlainStringTemplate(options.template, stringValues);
 	},
 	types: ['alias', 'string', 'uuid', 'integer', 'bigInteger', 'json'],
-	localTypes: ['m2m', 'm2o', 'o2m', 'translations', 'm2a', 'file', 'files'],
+	localTypes: RELATIONAL_TYPES,
 	fields: (options: Options | null, { field, collection }) => {
 		const relatedCollectionData = getRelatedCollection(collection, field);
 
 		if (!relatedCollectionData) return [];
 
 		const fieldsStore = useFieldsStore();
+
+		if (fieldsStore.getField(collection, field)?.meta?.special?.includes('m2a')) {
+			const relationInfo = getRelationM2A(collection, field);
+			return relationInfo ? getM2AFields(relationInfo, options?.template) : [];
+		}
 
 		const { junctionCollection, relatedCollection, path } = relatedCollectionData;
 
@@ -118,20 +125,6 @@ export default defineDisplay({
 
 			if (!fields.includes(primaryKeyFieldValue)) {
 				fields.push(primaryKeyFieldValue);
-			}
-		}
-
-		const fieldStoreField = fieldsStore.getField(collection, field);
-
-		if (fieldStoreField?.meta?.special?.includes('m2a')) {
-			const relationsStore = useRelationsStore();
-			const relations = relationsStore.getRelationsForField(collection, field);
-
-			const collectionField = relations.find((relation) => relation.meta?.one_collection_field)?.meta
-				?.one_collection_field;
-
-			if (collectionField && !fields.find((field) => field === collectionField)) {
-				fields.push(collectionField);
 			}
 		}
 

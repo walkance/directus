@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { useCollectionsStore } from '@/stores/collections';
 import { computed } from 'vue';
-import { useI18n } from 'vue-i18n';
+import VSelect from '@/components/v-select/v-select.vue';
+import { useCollectionsStore } from '@/stores/collections';
+import { isCollectionInactive } from '@/utils/collection-status';
 
 const props = withDefaults(
 	defineProps<{
@@ -9,6 +10,7 @@ const props = withDefaults(
 		disabled?: boolean;
 		includeSystem?: boolean;
 		includeSingleton?: boolean;
+		allowNone?: boolean;
 	}>(),
 	{ includeSingleton: true },
 );
@@ -16,8 +18,6 @@ const props = withDefaults(
 defineEmits<{
 	(e: 'input', value: string | null): void;
 }>();
-
-const { t } = useI18n();
 
 const collectionsStore = useCollectionsStore();
 
@@ -32,11 +32,12 @@ const collections = computed(() => {
 });
 
 const items = computed(() => {
-	return collections.value.reduce<{ text: string; value: string }[]>((acc, collection) => {
+	return collections.value.reduce<{ text: string; value: string; disabled: boolean }[]>((acc, collection) => {
 		if (collection.type !== 'alias') {
 			acc.push({
 				text: collection.name,
 				value: collection.collection,
+				disabled: isCollectionInactive(collection),
 			});
 		}
 
@@ -46,11 +47,12 @@ const items = computed(() => {
 </script>
 
 <template>
-	<v-select
+	<VSelect
 		:model-value="value"
 		:disabled="disabled"
+		:show-deselect="allowNone"
 		:items="items"
-		:placeholder="t('select_a_collection')"
+		:placeholder="$t('select_a_collection')"
 		@update:model-value="$emit('input', $event)"
 	/>
 </template>
