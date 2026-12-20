@@ -7,6 +7,7 @@ import { createDefaultAccountability } from '../permissions/utils/create-default
 import { getSecret } from './get-secret.js';
 import isDirectusJWT from './is-directus-jwt.js';
 import { verifyAccessJWT } from './jwt.js';
+import { parseOAuthScope } from './parse-oauth-scope.js';
 import { verifySessionJWT } from './verify-session-jwt.js';
 
 export async function getAccountabilityForToken(
@@ -25,7 +26,26 @@ export async function getAccountabilityForToken(
 			const payload = verifyAccessJWT(token, getSecret());
 
 			if ('session' in payload) {
-				await verifySessionJWT(payload);
+				const { oauth_client } = await verifySessionJWT(payload);
+				accountability.session = payload.session;
+
+				if (oauth_client !== null) {
+					let aud: string[];
+
+					if (Array.isArray(payload.aud)) {
+						aud = payload.aud;
+					} else if (payload.aud) {
+						aud = [String(payload.aud)];
+					} else {
+						aud = [];
+					}
+
+					accountability.oauth = {
+						client: oauth_client,
+						scopes: parseOAuthScope(payload.scope),
+						aud,
+					};
+				}
 			}
 
 			if (payload.share) accountability.share = payload.share;
@@ -33,9 +53,9 @@ export async function getAccountabilityForToken(
 			if (payload.id) accountability.user = payload.id;
 
 			accountability.role = payload.role;
-			accountability.roles = await fetchRolesTree(payload.role, database);
+			accountability.roles = await fetchRolesTree(payload.role, { knex: database });
 
-			const { admin, app } = await fetchGlobalAccess(accountability, database);
+			const { admin, app } = await fetchGlobalAccess(accountability, { knex: database });
 
 			accountability.admin = admin;
 			accountability.app = app;
@@ -55,9 +75,9 @@ export async function getAccountabilityForToken(
 
 			accountability.user = user.id;
 			accountability.role = user.role;
-			accountability.roles = await fetchRolesTree(user.role, database);
+			accountability.roles = await fetchRolesTree(user.role, { knex: database });
 
-			const { admin, app } = await fetchGlobalAccess(accountability, database);
+			const { admin, app } = await fetchGlobalAccess(accountability, { knex: database });
 
 			accountability.admin = admin;
 			accountability.app = app;

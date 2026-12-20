@@ -2,7 +2,7 @@ import type { FieldFilter } from '@directus/types';
 import { escapeRegExp } from 'lodash-es';
 import { describe, expect, it } from 'vitest';
 import type { JoiOptions, StringSchema } from './generate-joi.js';
-import { Joi, generateJoi } from './generate-joi.js';
+import { generateJoi, Joi } from './generate-joi.js';
 
 describe(`generateJoi`, () => {
 	const date = new Date(1632431505992);
@@ -76,6 +76,30 @@ describe(`generateJoi`, () => {
 	});
 
 	it(`returns the correct schema for an integer _eq match`, () => {
+		const mockFieldFilter = { field: { _eq: 123 } } as FieldFilter;
+
+		const mockSchema = Joi.object({
+			field: Joi.any().equal(123, '123'),
+		})
+			.unknown()
+			.describe();
+
+		expect(generateJoi(mockFieldFilter).describe()).toStrictEqual(mockSchema);
+	});
+
+	it(`returns the correct schema for an integer _neq match`, () => {
+		const mockFieldFilter = { field: { _neq: 123 } } as FieldFilter;
+
+		const mockSchema = Joi.object({
+			field: Joi.any().not(123, '123'),
+		})
+			.unknown()
+			.describe();
+
+		expect(generateJoi(mockFieldFilter).describe()).toStrictEqual(mockSchema);
+	});
+
+	it(`returns the correct schema for a string containing an integer _eq match`, () => {
 		const mockFieldFilter = { field: { _eq: '123' } } as FieldFilter;
 
 		const mockSchema = Joi.object({
@@ -87,7 +111,7 @@ describe(`generateJoi`, () => {
 		expect(generateJoi(mockFieldFilter).describe()).toStrictEqual(mockSchema);
 	});
 
-	it(`returns the correct schema for an integer _neq match`, () => {
+	it(`returns the correct schema for a string containing an integer _neq match`, () => {
 		const mockFieldFilter = { field: { _neq: '123' } } as FieldFilter;
 
 		const mockSchema = Joi.object({
@@ -355,7 +379,7 @@ describe(`generateJoi`, () => {
 		const mockFieldFilter = { field: { _ends_with: 'field' } } as FieldFilter;
 
 		const mockSchema = Joi.object({
-			field: Joi.string().pattern(new RegExp(`.*field$`), {
+			field: Joi.string().pattern(new RegExp(`field$`), {
 				name: 'ends_with',
 			}),
 		})
@@ -381,7 +405,7 @@ describe(`generateJoi`, () => {
 		const mockFieldFilter = { field: { _nends_with: 'field' } } as FieldFilter;
 
 		const mockSchema = Joi.object({
-			field: Joi.string().pattern(new RegExp(`.*field$`), {
+			field: Joi.string().pattern(new RegExp(`field$`), {
 				name: 'nends_with',
 				invert: true,
 			}),
@@ -408,7 +432,7 @@ describe(`generateJoi`, () => {
 		const mockFieldFilter = { field: { _iends_with: 'field' } } as FieldFilter;
 
 		const mockSchema = Joi.object({
-			field: Joi.string().pattern(new RegExp(`.*field$`, 'i'), {
+			field: Joi.string().pattern(new RegExp(`field$`, 'i'), {
 				name: 'iends_with',
 			}),
 		})
@@ -434,7 +458,7 @@ describe(`generateJoi`, () => {
 		const mockFieldFilter = { field: { _niends_with: 'field' } } as FieldFilter;
 
 		const mockSchema = Joi.object({
-			field: Joi.string().pattern(new RegExp(`.*field$`, 'i'), {
+			field: Joi.string().pattern(new RegExp(`field$`, 'i'), {
 				name: 'niends_with',
 				invert: true,
 			}),
@@ -809,7 +833,7 @@ describe(`generateJoi`, () => {
 		const mockFieldFilter = { field: { _regex: '/.*field$/' } } as FieldFilter;
 
 		const mockSchema = Joi.object({
-			field: Joi.string().regex(new RegExp(`.*field$`)),
+			field: Joi.string().min(0).regex(new RegExp(`.*field$`)),
 		})
 			.unknown()
 			.describe();
@@ -821,7 +845,7 @@ describe(`generateJoi`, () => {
 		const mockFieldFilter = { field: { _regex: '.*field$' } } as FieldFilter;
 
 		const mockSchema = Joi.object({
-			field: Joi.string().regex(new RegExp(`.*field$`)),
+			field: Joi.string().min(0).regex(new RegExp(`.*field$`)),
 		})
 			.unknown()
 			.describe();
@@ -839,5 +863,42 @@ describe(`generateJoi`, () => {
 			.describe();
 
 		expect(generateJoi(mockFieldFilter).describe()).toStrictEqual(mockSchema);
+	});
+
+	describe(`ends_with matching`, () => {
+		const accepts = (filter: FieldFilter, value: string) =>
+			generateJoi(filter).validate({ field: value }).error === undefined;
+
+		// Dropping the leading `.*` from the pattern must not move any of these. In JS `$` is the end
+		// of the string rather than the end of a line, so a trailing newline is still not a match.
+		it.each<[string, string, boolean]>([
+			['the suffix on its own', 'field', true],
+			['a longer value ending in it', 'my_field', true],
+			['the suffix followed by more', 'field_name', false],
+			['a prefix of the suffix', 'fiel', false],
+			['the suffix after a newline', 'first\nfield', true],
+			['the suffix before a trailing newline', 'field\n', false],
+		])(`should accept %s: %j`, (_label, value, expected) => {
+			expect(accepts({ field: { _ends_with: 'field' } } as FieldFilter, value)).toBe(expected);
+			expect(accepts({ field: { _nends_with: 'field' } } as FieldFilter, value)).toBe(!expected);
+		});
+
+		it(`should ignore case only for the insensitive operators`, () => {
+			expect(accepts({ field: { _ends_with: 'field' } } as FieldFilter, 'my_FIELD')).toBe(false);
+			expect(accepts({ field: { _iends_with: 'field' } } as FieldFilter, 'my_FIELD')).toBe(true);
+			expect(accepts({ field: { _niends_with: 'field' } } as FieldFilter, 'my_FIELD')).toBe(false);
+		});
+
+		it(`should treat the compared value as a literal rather than a pattern`, () => {
+			expect(accepts({ field: { _ends_with: 'a.c' } } as FieldFilter, 'xa.c')).toBe(true);
+			expect(accepts({ field: { _ends_with: 'a.c' } } as FieldFilter, 'xabc')).toBe(false);
+		});
+
+		it(`should finish on a long value that does not match`, () => {
+			// The pattern was `.*field$`, which backtracks from the end of the value at every start
+			// position. At this length that took ~16s, so a regression fails on the test timeout
+			// rather than on a measured duration.
+			expect(accepts({ field: { _ends_with: 'field' } } as FieldFilter, 'a'.repeat(200_000))).toBe(false);
+		});
 	});
 });

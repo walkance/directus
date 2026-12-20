@@ -1,10 +1,12 @@
+import assert from 'node:assert';
 import { useEnv } from '@directus/env';
+import { toArray } from '@directus/utils';
 import type { Knex } from 'knex';
 import { getDefaultIndexName } from '../../../../utils/get-default-index-name.js';
-import { getDatabaseVersion } from '../../../index.js';
-import { SchemaHelper, type SortRecord } from '../types.js';
+import { type CreateIndexOptions, SchemaHelper, type SortRecord } from '../types.js';
 
-const env = useEnv();
+const { DB_DATABASE } = useEnv();
+let lowerCaseTableNames: number | undefined;
 
 export class SchemaHelperMySQL extends SchemaHelper {
 	override generateIndexName(
@@ -15,30 +17,18 @@ export class SchemaHelperMySQL extends SchemaHelper {
 		return getDefaultIndexName(type, collection, fields, { maxLength: 64 });
 	}
 
-	override applyMultiRelationalSort(
-		knex: Knex,
-		dbQuery: Knex.QueryBuilder,
-		table: string,
-		primaryKey: string,
-		orderByString: string,
-		orderByFields: Knex.Raw[],
-	): Knex.QueryBuilder {
-		if (getDatabaseVersion()?.startsWith('5.7')) {
-			dbQuery.orderByRaw(`?? asc, ${orderByString}`, [`${table}.${primaryKey}`, ...orderByFields]);
+	override async changePrimaryKey(table: string, to: string | string[]): Promise<void> {
+		const primaryColumns = toArray(to);
+		const placeholders = primaryColumns.map(() => '??').join(', ');
 
-			dbQuery = knex
-				.select(
-					knex.raw(
-						`??, ( @rank := IF ( @cur_id = deep.${primaryKey}, @rank + 1, 1 ) ) AS directus_row_number, ( @cur_id := deep.${primaryKey} ) AS current_id`,
-						'deep.*',
-					),
-				)
-				.from(knex.raw('? as ??, (SELECT @rank := 0,  @cur_id := null) vars', [dbQuery, 'deep']));
+		// validate input
+		assert(primaryColumns.length > 0, 'At least 1 "to" column is required');
+		assert(primaryColumns[0] && primaryColumns[0].length > 0, '"to" column cannot be empty');
 
-			return dbQuery;
-		}
-
-		return super.applyMultiRelationalSort(knex, dbQuery, table, primaryKey, orderByString, orderByFields);
+		await this.knex.raw(`ALTER TABLE ?? DROP PRIMARY KEY, ADD PRIMARY KEY (${placeholders})`, [
+			table,
+			...primaryColumns,
+		]);
 	}
 
 	override async getDatabaseSize(): Promise<number | null> {
@@ -49,7 +39,7 @@ export class SchemaHelperMySQL extends SchemaHelper {
 					this.knex
 						.select(this.knex.raw('data_length + index_length AS size'))
 						.from('information_schema.TABLES')
-						.where('table_schema', '=', String(env['DB_DATABASE']))
+						.where('table_schema', '=', String(DB_DATABASE))
 						.as('size'),
 				)) as Record<string, any>[];
 
@@ -71,8 +61,8 @@ export class SchemaHelperMySQL extends SchemaHelper {
 			MySQL only requires all selected sort columns that are not functionally dependent on the primary key to be included.
 
 			> If the ONLY_FULL_GROUP_BY SQL mode is enabled (which it is by default),
-			  MySQL rejects queries for which the select list, HAVING condition, or ORDER BY list refer to
-			  nonaggregated columns that are neither named in the GROUP BY clause nor are functionally dependent on them.
+				MySQL rejects queries for which the select list, HAVING condition, or ORDER BY list refer to
+				nonaggregated columns that are neither named in the GROUP BY clause nor are functionally dependent on them.
 
 			https://dev.mysql.com/doc/refman/8.4/en/group-by-handling.html
 
@@ -96,5 +86,51 @@ export class SchemaHelperMySQL extends SchemaHelper {
 
 			groupByFields.push(...sortRecords.map(({ alias }) => alias));
 		}
+	}
+
+	override async createIndex(
+		collection: string,
+		field: string,
+		options: CreateIndexOptions = {},
+	): Promise<Knex.SchemaBuilder> {
+		const isUnique = Boolean(options.unique);
+		const constraintName = this.generateIndexName(isUnique ? 'unique' : 'index', collection, field);
+
+		const blockingQuery = this.knex.raw(`CREATE ${isUnique ? 'UNIQUE ' : ''}INDEX ?? ON ?? (??)`, [
+			constraintName,
+			collection,
+			field,
+		]);
+
+		if (options.attemptConcurrentIndex) {
+			/*
+			Seems it is not possible to determine whether "ALGORITHM=INPLACE LOCK=NONE" will be supported
+			so we're just going to send it and fall back to blocking index creation on error
+
+			https://dev.mysql.com/doc/refman/8.4/en/create-index.html#:~:text=engine%20is%20changed.-,Table%20Copying%20and%20Locking%20Options,-ALGORITHM%20and%20LOCK
+			*/
+			return this.knex
+				.raw(`CREATE ${isUnique ? 'UNIQUE ' : ''}INDEX ?? ON ?? (??) ALGORITHM=INPLACE LOCK=NONE`, [
+					constraintName,
+					collection,
+					field,
+				])
+				.catch(() => blockingQuery);
+		}
+
+		return blockingQuery;
+	}
+
+	override async parseCollectionName(collection: string): Promise<string> {
+		if (lowerCaseTableNames === undefined) {
+			const result = await this.knex.raw('SELECT @@lower_case_table_names AS lctn');
+			lowerCaseTableNames = Number(result[0]?.[0]?.lctn ?? 0);
+		}
+
+		if (lowerCaseTableNames === 1) {
+			return collection.toLowerCase();
+		}
+
+		return collection;
 	}
 }

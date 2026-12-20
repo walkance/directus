@@ -4,17 +4,22 @@ import type { Knex } from 'knex';
 import { cloneDeep } from 'lodash-es';
 import type { Context } from '../../../permissions/types.js';
 import type { FieldNode, FunctionFieldNode, O2MNode } from '../../../types/ast.js';
-import type { ColumnSortRecord } from '../../../utils/apply-query.js';
-import applyQuery, { applyLimit, applySort, generateAlias } from '../../../utils/apply-query.js';
+import { extractFunctionName } from '../../../utils/extract-function-name.js';
 import { getCollectionFromAlias } from '../../../utils/get-collection-from-alias.js';
 import type { AliasMap } from '../../../utils/get-column-path.js';
-import { getColumn } from '../../../utils/get-column.js';
+import { splitFieldPath } from '../../../utils/split-field-path.js';
 import { getHelpers } from '../../helpers/index.js';
 import { applyCaseWhen } from '../utils/apply-case-when.js';
+import { applyFunctionToColumnName } from '../utils/apply-function-to-column-name.js';
+import { generateQueryAlias } from '../utils/generate-alias.js';
 import { getColumnPreprocessor } from '../utils/get-column-pre-processor.js';
+import { getColumn } from '../utils/get-column.js';
 import { getNodeAlias } from '../utils/get-field-alias.js';
 import { getInnerQueryColumnPreProcessor } from '../utils/get-inner-query-column-pre-processor.js';
 import { withPreprocessBindings } from '../utils/with-preprocess-bindings.js';
+import applyQuery from './apply-query/index.js';
+import { applyLimit } from './apply-query/pagination.js';
+import { applySort, type ColumnSortRecord } from './apply-query/sort.js';
 
 export type DBQueryOptions = {
 	table: string;
@@ -31,7 +36,7 @@ export function getDBQuery(
 	{ knex, schema }: Context,
 ): Knex.QueryBuilder {
 	const aliasMap: AliasMap = Object.create(null);
-	const env = useEnv();
+	const { QUERY_LIMIT_DEFAULT } = useEnv();
 	const preProcess = getColumnPreprocessor(knex, schema, table, cases, permissions, aliasMap, permissionsOnly);
 	const queryCopy = cloneDeep(query);
 	const helpers = getHelpers(knex);
@@ -40,37 +45,72 @@ export function getDBQuery(
 		o2mNodes.some((node) => node.whenCase && node.whenCase.length > 0) ||
 		fieldNodes.some((node) => node.whenCase && node.whenCase.length > 0);
 
-	queryCopy.limit = typeof queryCopy.limit === 'number' ? queryCopy.limit : Number(env['QUERY_LIMIT_DEFAULT']);
+	queryCopy.limit = typeof queryCopy.limit === 'number' ? queryCopy.limit : QUERY_LIMIT_DEFAULT;
 
 	// Queries with aggregates and groupBy will not have duplicate result
 	if (queryCopy.aggregate || queryCopy.group) {
 		const flatQuery = knex.from(table);
 
+		const fieldNodeMap = Object.fromEntries(
+			fieldNodes.map((node, index): [string, [FieldNode | FunctionFieldNode, number]] => [
+				node.fieldKey,
+				[node, index],
+			]),
+		);
+
+		const groupFieldNodes = queryCopy.group?.map((field) => fieldNodeMap[field]![0]) ?? [];
+
 		// Map the group fields to their respective field nodes
-		const groupWhenCases = hasCaseWhen
-			? queryCopy.group?.map((field) => fieldNodes.find(({ fieldKey }) => fieldKey === field)?.whenCase ?? [])
-			: undefined;
+		const groupWhenCases = hasCaseWhen ? groupFieldNodes.map((node) => node.whenCase ?? []) : undefined;
+
+		// Determine the number of aggregates that will be selected
+		const aggregateCount = Object.entries(queryCopy.aggregate ?? {}).reduce(
+			(acc, [_, fields]) => acc + fields.length,
+			0,
+		);
+
+		// Map the group field to their respective select column positions (1 based, offset by the number of aggregate terms that are applied in applyQuery)
+		// The positions need to be offset by the number of aggregate terms, since the aggregate terms are selected first
+		const groupColumnPositions = queryCopy.group?.map((field) => fieldNodeMap[field]![1] + 1 + aggregateCount) ?? [];
 
 		const dbQuery = applyQuery(knex, table, flatQuery, queryCopy, schema, cases, permissions, {
 			aliasMap,
 			groupWhenCases,
+			groupColumnPositions,
 		}).query;
 
 		flatQuery.select(fieldNodes.map((node) => preProcess(node)));
 
-		withPreprocessBindings(knex, dbQuery);
+		if (
+			helpers.capabilities.supportsDeduplicationOfParameters() &&
+			!helpers.capabilities.supportsColumnPositionInGroupBy()
+		) {
+			withPreprocessBindings(knex, dbQuery);
+		}
 
 		return dbQuery;
 	}
 
 	const primaryKey = schema.collections[table]!.primary;
-	let dbQuery = knex.from(table);
+	const dbQuery = knex.from(table);
 	let sortRecords: ColumnSortRecord[] | undefined;
 	const innerQuerySortRecords: { alias: string; order: 'asc' | 'desc'; column: Knex.Raw }[] = [];
 	let hasMultiRelationalSort: boolean | undefined;
 
 	if (queryCopy.sort) {
-		const sortResult = applySort(knex, schema, dbQuery, queryCopy, table, aliasMap, true);
+		const fieldAliasMap: Record<string, string> = { ...(queryCopy.alias ?? {}) };
+
+		for (const node of fieldNodes) {
+			if (node.type === 'functionField' && extractFunctionName(node.name) === 'json') {
+				fieldAliasMap[applyFunctionToColumnName(node.fieldKey)] = node.name;
+			}
+		}
+
+		const sortResult = applySort(knex, schema, dbQuery, queryCopy.sort, table, aliasMap, {
+			aggregate: queryCopy.aggregate,
+			returnRecords: true,
+			fieldAliasMap,
+		});
 
 		if (sortResult) {
 			sortRecords = sortResult.sortRecords;
@@ -124,27 +164,36 @@ export function getDBQuery(
 			let orderByString = '';
 			const orderByFields: Knex.Raw[] = [];
 
-			sortRecords.map((sortRecord) => {
+			sortRecords.map((sortRecord, index) => {
 				if (orderByString.length !== 0) {
 					orderByString += ', ';
 				}
 
-				const sortAlias = `sort_${generateAlias()}`;
+				const sortAlias = generateQueryAlias(
+					table,
+					queryCopy,
+					`sort_${index}_${sortRecord.column}_${sortRecord.order}`,
+				);
 
 				let orderByColumn: Knex.Raw;
 
-				if (sortRecord.column.includes('.')) {
-					const [alias, field] = sortRecord.column.split('.');
+				const colParts = splitFieldPath(sortRecord.column);
+
+				if (colParts.length > 1) {
+					const [alias, ...rest] = colParts;
+					const field = rest.join('.');
 					const originalCollectionName = getCollectionFromAlias(alias!, aliasMap);
-					dbQuery.select(getColumn(knex, alias!, field!, sortAlias, schema, { originalCollectionName }));
+					dbQuery.select(getColumn(knex, alias!, field, sortAlias, schema, { originalCollectionName }));
 
 					orderByString += `?? ${sortRecord.order}`;
-					orderByColumn = getColumn(knex, alias!, field!, false, schema, { originalCollectionName });
+					orderByColumn = getColumn(knex, alias!, field, false, schema, { originalCollectionName });
 				} else {
-					dbQuery.select(getColumn(knex, table, sortRecord.column, sortAlias, schema));
+					dbQuery.select(
+						getColumn(knex, table, sortRecord.column, sortAlias, schema, { jsonReturnType: 'text' as const }),
+					);
 
 					orderByString += `?? ${sortRecord.order}`;
-					orderByColumn = getColumn(knex, table, sortRecord.column, false, schema);
+					orderByColumn = getColumn(knex, table, sortRecord.column, false, schema, { jsonReturnType: 'text' as const });
 				}
 
 				orderByFields.push(orderByColumn);
@@ -152,13 +201,9 @@ export function getDBQuery(
 			});
 
 			if (hasMultiRelationalSort) {
-				dbQuery = helpers.schema.applyMultiRelationalSort(
-					knex,
-					dbQuery,
-					table,
-					primaryKey,
-					orderByString,
-					orderByFields,
+				dbQuery.rowNumber(
+					knex.ref('directus_row_number').toQuery(),
+					knex.raw(`partition by ?? order by ${orderByString}`, [`${table}.${primaryKey}`, ...orderByFields]),
 				);
 
 				// Start order by with directus_row_number. The directus_row_number is derived from a window function that
@@ -174,14 +219,19 @@ export function getDBQuery(
 			dbQuery.orderByRaw(orderByString, orderByFields);
 		} else {
 			sortRecords.map((sortRecord) => {
-				if (sortRecord.column.includes('.')) {
-					const [alias, field] = sortRecord.column.split('.');
+				const colParts = splitFieldPath(sortRecord.column);
 
-					sortRecord.column = getColumn(knex, alias!, field!, false, schema, {
+				if (colParts.length > 1) {
+					const [alias, ...rest] = colParts;
+					const field = rest.join('.');
+
+					sortRecord.column = getColumn(knex, alias!, field, false, schema, {
 						originalCollectionName: getCollectionFromAlias(alias!, aliasMap),
 					}) as any;
 				} else {
-					sortRecord.column = getColumn(knex, table, sortRecord.column, false, schema) as any;
+					sortRecord.column = getColumn(knex, table, sortRecord.column, false, schema, {
+						jsonReturnType: 'text' as const,
+					}) as any;
 				}
 			});
 
@@ -191,7 +241,7 @@ export function getDBQuery(
 
 	if (!needsInnerQuery) return dbQuery;
 
-	const innerCaseWhenAliasPrefix = generateAlias();
+	const innerCaseWhenAliasPrefix = generateQueryAlias(table, queryCopy, 'inner_case_when');
 
 	if (hasCaseWhen) {
 		/* If there are cases, we need to employ a trick in order to evaluate the case/when structure in the inner query,
@@ -204,7 +254,7 @@ export function getDBQuery(
 		   So instead of having an inner query which might look like this:
 
 		   SELECT DISTINCT ...,
-		     CASE WHEN <condition> THEN <actual-column> END AS <alias>
+			 CASE WHEN <condition> THEN <actual-column> END AS <alias>
 
 		   a group-by query is generated.
 
@@ -216,14 +266,14 @@ export function getDBQuery(
 		   the actual column:
 
 		   SELECT ...,
-		     COUNT (CASE WHEN <condition> THEN 1 END) AS <random-prefix>_<alias>
-		     ...
-		     GROUP BY <primary-key>
+			 COUNT (CASE WHEN <condition> THEN 1 END) AS <random-prefix>_<alias>
+			 ...
+			 GROUP BY <primary-key>
 
-		    Then, in the wrapper query there is no need to evaluate the condition again, but instead rely on the flag:
+			Then, in the wrapper query there is no need to evaluate the condition again, but instead rely on the flag:
 
-		    SELECT ...,
-		      CASE WHEN `inner`.<random-prefix>_<alias> > 0 THEN <actual-column> END AS <alias>
+			SELECT ...,
+			  CASE WHEN `inner`.<random-prefix>_<alias> > 0 THEN <actual-column> END AS <alias>
 		 */
 
 		const innerPreprocess = getInnerQueryColumnPreProcessor(

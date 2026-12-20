@@ -1,8 +1,8 @@
 {
 	"name": "@directus/system-data",
-	"version": "3.0.0",
+	"version": "4.10.0",
 	"description": "Definitions and types for Directus system collections",
-	"homepage": "https://directus.io",
+	"homepage": "https://directus.com",
 	"repository": {
 		"type": "git",
 		"url": "https://github.com/directus/directus.git",
@@ -24,14 +24,17 @@
 		"dist"
 	],
 	"scripts": {
-		"build": "NODE_ENV=production tsup",
-		"dev": "NODE_ENV=development tsup"
+		"build": "NODE_ENV=production tsdown",
+		"dev": "NODE_ENV=development tsdown",
+		"test": "vitest run",
+		"test:coverage": "vitest run --coverage"
 	},
 	"devDependencies": {
-		"@directus/tsconfig": "3.0.0",
-		"esbuild": "0.20.2",
-		"esbuild-yaml": "1.2.0",
-		"tsup": "8.3.5",
-		"typescript": "5.7.3"
+		"@directus/tsconfig": "catalog:",
+		"@vitest/coverage-v8": "catalog:",
+		"unplugin-yaml": "catalog:",
+		"tsdown": "catalog:",
+		"typescript": "catalog:",
+		"vitest": "catalog:"
 	}
 }

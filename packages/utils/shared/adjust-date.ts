@@ -1,22 +1,37 @@
 import {
+	addDays,
+	addHours,
+	addMilliseconds,
+	addMinutes,
+	addMonths,
+	addSeconds,
+	addWeeks,
 	addYears,
+	subDays,
+	subHours,
+	subMilliseconds,
+	subMinutes,
+	subMonths,
+	subSeconds,
 	subWeeks,
 	subYears,
-	addWeeks,
-	subMonths,
-	addMonths,
-	subDays,
-	addDays,
-	subHours,
-	addHours,
-	subMinutes,
-	addMinutes,
-	subSeconds,
-	addSeconds,
-	addMilliseconds,
-	subMilliseconds,
 } from 'date-fns';
 import { clone } from 'lodash-es';
+
+/**
+ * Past the longest valid adjustment (`-0.000000000001milliseconds` is 26 characters). This guard,
+ * not the regex, is what bounds the cost here. Not configurable: this package also ships to the
+ * browser and cannot read env.
+ */
+const MAX_ADJUSTMENT_LENGTH = 64;
+
+/**
+ * A duration adjustment using the same syntax as Vercel's `ms`, capturing the amount and optional
+ * unit. The numeric group has exactly one way to match any input; a split point per digit would
+ * make a failed match quadratic in the input length.
+ */
+const ADJUSTMENT_PATTERN =
+	/^(-?(?:\d+(?:\.\d+)?|\.\d+)) *(milliseconds?|msecs?|ms|seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|w|months?|mth|mo|years?|yrs?|y)?$/i;
 
 /**
  * Adjust a given date by a given change in duration. The adjustment value uses the exact same syntax
@@ -25,6 +40,10 @@ import { clone } from 'lodash-es';
  * The conversion is lifted straight from `ms`.
  */
 export function adjustDate(date: Date, adjustment: string): Date | undefined {
+	if (adjustment.length > MAX_ADJUSTMENT_LENGTH) {
+		return;
+	}
+
 	date = clone(date);
 
 	const subtract = adjustment.startsWith('-');
@@ -33,10 +52,7 @@ export function adjustDate(date: Date, adjustment: string): Date | undefined {
 		adjustment = adjustment.substring(1);
 	}
 
-	const match =
-		/^(-?(?:\d+)?\.?\d+) *(milliseconds?|msecs?|ms|seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|w|months?|mth|mo|years?|yrs?|y)?$/i.exec(
-			adjustment,
-		);
+	const match = ADJUSTMENT_PATTERN.exec(adjustment);
 
 	if (!match || !match[1]) {
 		return;

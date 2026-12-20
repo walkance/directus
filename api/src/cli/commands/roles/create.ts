@@ -1,9 +1,10 @@
-import { getSchema } from '../../../utils/get-schema.js';
-import { RolesService } from '../../../services/roles.js';
+import getDatabase from '../../../database/index.js';
+import { getLicenseManager } from '../../../license/index.js';
+import { useLogger } from '../../../logger/index.js';
 import { PoliciesService } from '../../../services/index.js';
 import { AccessService } from '../../../services/index.js';
-import getDatabase from '../../../database/index.js';
-import { useLogger } from '../../../logger/index.js';
+import { RolesService } from '../../../services/roles.js';
+import { getSchema } from '../../../utils/get-schema.js';
 
 export default async function rolesCreate({
 	role: name,
@@ -21,6 +22,9 @@ export default async function rolesCreate({
 		logger.error('Name is required');
 		process.exit(1);
 	}
+
+	// Ensure we enforce license limits for user create
+	await getLicenseManager().initialize();
 
 	try {
 		const schema = await getSchema();

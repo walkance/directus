@@ -1,22 +1,22 @@
+import type { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { useEnv } from '@directus/env';
 import type { File } from '@directus/types';
 import exif, { type GPSInfoTags, type ImageTags, type IopTags, type PhotoTags } from 'exif-reader';
 import { type IccProfile, parse as parseIcc } from 'icc';
 import { pick } from 'lodash-es';
-import type { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 import { useLogger } from '../../../logger/index.js';
 import { getSharpInstance } from '../lib/get-sharp-instance.js';
 import { parseIptc, parseXmp } from './parse-image-metadata.js';
 
-const env = useEnv();
+const { FILE_METADATA_ALLOW_LIST } = useEnv();
 const logger = useLogger();
 
 export type Metadata = Partial<Pick<File, 'height' | 'width' | 'description' | 'title' | 'tags' | 'metadata'>>;
 
 export async function getMetadata(
 	stream: Readable,
-	allowList: string | string[] = env['FILE_METADATA_ALLOW_LIST'] as string[],
+	allowList: string | string[] = FILE_METADATA_ALLOW_LIST,
 ): Promise<Metadata> {
 	const transformer = getSharpInstance();
 
@@ -53,9 +53,7 @@ export async function getMetadata(
 
 				if (sharpMetadata.exif) {
 					try {
-						const { Image, ThumbnailTags, Iop, GPSInfo, Photo } = (exif as unknown as typeof exif.default)(
-							sharpMetadata.exif,
-						);
+						const { Image, ThumbnailTags, Iop, GPSInfo, Photo } = exif(sharpMetadata.exif);
 
 						if (Image) {
 							fullMetadata.ifd0 = Image;
@@ -109,16 +107,16 @@ export async function getMetadata(
 					}
 				}
 
-				if (fullMetadata?.iptc?.['Caption'] && typeof fullMetadata.iptc['Caption'] === 'string') {
-					metadata.description = fullMetadata.iptc?.['Caption'];
+				if (fullMetadata?.iptc?.['caption'] && typeof fullMetadata.iptc['caption'] === 'string') {
+					metadata.description = fullMetadata.iptc['caption'];
 				}
 
-				if (fullMetadata?.iptc?.['Headline'] && typeof fullMetadata.iptc['Headline'] === 'string') {
-					metadata.title = fullMetadata.iptc['Headline'];
+				if (fullMetadata?.iptc?.['headline'] && typeof fullMetadata.iptc['headline'] === 'string') {
+					metadata.title = fullMetadata.iptc['headline'];
 				}
 
-				if (fullMetadata?.iptc?.['Keywords']) {
-					metadata.tags = fullMetadata.iptc['Keywords'] as string;
+				if (fullMetadata?.iptc?.['keywords']) {
+					metadata.tags = fullMetadata.iptc['keywords'] as string;
 				}
 
 				if (allowList === '*' || allowList?.[0] === '*') {

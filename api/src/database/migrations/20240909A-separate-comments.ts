@@ -1,11 +1,14 @@
 import { Action } from '@directus/constants';
 import type { Knex } from 'knex';
+import { getHelpers } from '../helpers/index.js';
 
 export async function up(knex: Knex): Promise<void> {
+	const helpers = getHelpers(knex);
+
 	await knex.schema.createTable('directus_comments', (table) => {
 		table.uuid('id').primary().notNullable();
 
-		table.string('collection', 64).notNullable();
+		table.string('collection', helpers.schema.getTableNameMaxLength()).notNullable();
 
 		table.string('item').notNullable();
 		table.text('comment').notNullable();
@@ -20,16 +23,14 @@ export async function up(knex: Knex): Promise<void> {
 
 export async function down(knex: Knex): Promise<void> {
 	const rowsLimit = 50;
-	let hasMore = true;
 
-	while (hasMore) {
+	while (true) {
 		const comments = await knex
 			.select('id', 'collection', 'item', 'comment', 'date_created', 'user_created')
 			.from('directus_comments')
 			.limit(rowsLimit);
 
 		if (comments.length === 0) {
-			hasMore = false;
 			break;
 		}
 

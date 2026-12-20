@@ -1,13 +1,14 @@
-import { useEnv } from '@directus/env';
 import type { Server as httpServer } from 'http';
+import { useEnv } from '@directus/env';
+import type { WebSocketMessage } from '@directus/types';
+import type { Accountability } from '@directus/types';
 import type WebSocket from 'ws';
 import emitter from '../../emitter.js';
 import { useLogger } from '../../logger/index.js';
 import { handleWebSocketError, WebSocketError } from '../errors.js';
-import { AuthMode, WebSocketMessage } from '../messages.js';
+import { AuthMode } from '../messages.js';
 import type { AuthenticationState, WebSocketClient } from '../types.js';
 import SocketController from './base.js';
-import type { Accountability } from '@directus/types';
 
 const logger = useLogger();
 
@@ -21,7 +22,7 @@ export class LogsController extends SocketController {
 			this.bindEvents(this.createClient(ws, auth));
 		});
 
-		logger.info(`Logs WebSocket Server started at ws://${env['HOST']}:${env['PORT']}${this.endpoint}`);
+		logger.info(`Logs WebSocket Server started at ws://${env.HOST}:${env.PORT}${this.endpoint}`);
 	}
 
 	override getEnvironmentConfig(configPrefix: string) {
@@ -47,7 +48,7 @@ export class LogsController extends SocketController {
 			try {
 				emitter.emitAction('websocket.logs', { message, client });
 			} catch (error) {
-				handleWebSocketError(client, error, 'server');
+				handleWebSocketError(client, error, { type: 'server' });
 				return;
 			}
 		});

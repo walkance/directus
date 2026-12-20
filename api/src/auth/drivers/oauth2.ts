@@ -10,7 +10,7 @@ import {
 	ServiceUnavailableError,
 } from '@directus/errors';
 import type { Accountability } from '@directus/types';
-import { parseJSON } from '@directus/utils';
+import { parseJSON, toArray } from '@directus/utils';
 import express, { Router } from 'express';
 import { flatten } from 'flat';
 import jwt from 'jsonwebtoken';
@@ -24,26 +24,28 @@ import { useLogger } from '../../logger/index.js';
 import { respond } from '../../middleware/respond.js';
 import { createDefaultAccountability } from '../../permissions/utils/create-default-accountability.js';
 import { AuthenticationService } from '../../services/authentication.js';
-import { UsersService } from '../../services/users.js';
 import type { AuthData, AuthDriverOptions, User } from '../../types/index.js';
+import type { RoleMap } from '../../types/rolemap.js';
 import asyncHandler from '../../utils/async-handler.js';
 import { getConfigFromEnv } from '../../utils/get-config-from-env.js';
 import { getIPFromReq } from '../../utils/get-ip-from-req.js';
+import { getSchema } from '../../utils/get-schema.js';
 import { getSecret } from '../../utils/get-secret.js';
-import { isLoginRedirectAllowed } from '../../utils/is-login-redirect-allowed.js';
+import { verifyJWT } from '../../utils/jwt.js';
 import { Url } from '../../utils/url.js';
+import { checkSsoEnabled } from '../utils/check-sso-enabled.js';
+import { generateCallbackUrl } from '../utils/generate-callback-url.js';
+import { resolveLoginRedirect } from '../utils/resolve-login-redirect.js';
 import { LocalAuthDriver } from './local.js';
 
 export class OAuth2AuthDriver extends LocalAuthDriver {
 	client: Client;
-	redirectUrl: string;
-	usersService: UsersService;
 	config: Record<string, any>;
+	roleMap: RoleMap;
 
 	constructor(options: AuthDriverOptions, config: Record<string, any>) {
 		super(options, config);
 
-		const env = useEnv();
 		const logger = useLogger();
 
 		const { authorizeUrl, accessUrl, profileUrl, clientId, clientSecret, ...additionalConfig } = config;
@@ -53,16 +55,25 @@ export class OAuth2AuthDriver extends LocalAuthDriver {
 			throw new InvalidProviderConfigError({ provider: additionalConfig['provider'] });
 		}
 
-		const redirectUrl = new Url(env['PUBLIC_URL'] as string).addPath(
-			'auth',
-			'login',
-			additionalConfig['provider'],
-			'callback',
-		);
-
-		this.redirectUrl = redirectUrl.toString();
-		this.usersService = new UsersService({ knex: this.knex, schema: this.schema });
 		this.config = additionalConfig;
+
+		this.roleMap = {};
+
+		const roleMapping = this.config['roleMapping'];
+
+		// role mapping will fail on login if AUTH_<provider>_ROLE_MAPPING is an array instead of an object.
+		// This happens if the 'json:' prefix is missing from the variable declaration. To save the user from exhaustive debugging, we'll try to fail early here.
+		if (roleMapping instanceof Array) {
+			logger.error(
+				"[OAuth2] Expected a JSON-Object as role mapping, got an Array instead. Make sure you declare the variable with 'json:' prefix.",
+			);
+
+			throw new InvalidProviderError();
+		}
+
+		if (roleMapping) {
+			this.roleMap = roleMapping;
+		}
 
 		const issuer = new Issuer({
 			authorization_endpoint: authorizeUrl,
@@ -71,16 +82,18 @@ export class OAuth2AuthDriver extends LocalAuthDriver {
 			issuer: additionalConfig['provider'],
 		});
 
-		const clientOptionsOverrides = getConfigFromEnv(
-			`AUTH_${config['provider'].toUpperCase()}_CLIENT_`,
-			[`AUTH_${config['provider'].toUpperCase()}_CLIENT_ID`, `AUTH_${config['provider'].toUpperCase()}_CLIENT_SECRET`],
-			'underscore',
-		);
+		// extract client overrides/options excluding CLIENT_ID and CLIENT_SECRET as they are passed directly
+		const clientOptionsOverrides = getConfigFromEnv(`AUTH_${config['provider'].toUpperCase()}_CLIENT_`, {
+			omitKey: [
+				`AUTH_${config['provider'].toUpperCase()}_CLIENT_ID`,
+				`AUTH_${config['provider'].toUpperCase()}_CLIENT_SECRET`,
+			],
+			type: 'underscore',
+		});
 
 		this.client = new issuer.Client({
 			client_id: clientId,
 			client_secret: clientSecret,
-			redirect_uris: [this.redirectUrl],
 			response_types: ['code'],
 			...clientOptionsOverrides,
 		});
@@ -90,7 +103,7 @@ export class OAuth2AuthDriver extends LocalAuthDriver {
 		return generators.codeVerifier();
 	}
 
-	generateAuthUrl(codeVerifier: string, prompt = false): string {
+	generateAuthUrl(codeVerifier: string, prompt = false, callbackUrl?: string): string {
 		const { plainCodeChallenge } = this.config;
 
 		try {
@@ -106,6 +119,7 @@ export class OAuth2AuthDriver extends LocalAuthDriver {
 				code_challenge_method: plainCodeChallenge ? 'plain' : 'S256',
 				// Some providers require state even with PKCE
 				state: codeChallenge,
+				redirect_uri: callbackUrl,
 			});
 		} catch (e) {
 			throw handleError(e);
@@ -141,7 +155,7 @@ export class OAuth2AuthDriver extends LocalAuthDriver {
 				: generators.codeChallenge(payload['codeVerifier']);
 
 			tokenSet = await this.client.oauthCallback(
-				this.redirectUrl,
+				payload['callbackUrl'],
 				{ code: payload['code'], state: payload['state'] },
 				{ code_verifier: payload['codeVerifier'], state: codeChallenge },
 			);
@@ -149,6 +163,22 @@ export class OAuth2AuthDriver extends LocalAuthDriver {
 			userInfo = await this.client.userinfo(tokenSet.access_token!);
 		} catch (e) {
 			throw handleError(e);
+		}
+
+		let role = this.config['defaultRoleId'];
+		const groupClaimName: string = this.config['groupClaimName'] ?? 'groups';
+		const groups = userInfo[groupClaimName] ? toArray(userInfo[groupClaimName]) : [];
+
+		if (groups.length > 0) {
+			for (const key in this.roleMap) {
+				if (groups.includes(key)) {
+					// Overwrite default role if user is member of a group specified in roleMap
+					role = this.roleMap[key];
+					break;
+				}
+			}
+		} else if (Object.keys(this.roleMap).length > 0) {
+			logger.debug(`[OAuth2] Configured group claim with name "${groupClaimName}" does not exist or is empty.`);
 		}
 
 		// Flatten response to support dot indexes
@@ -171,7 +201,7 @@ export class OAuth2AuthDriver extends LocalAuthDriver {
 			last_name: userInfo[this.config['lastNameKey']],
 			email: email,
 			external_identifier: identifier,
-			role: this.config['defaultRoleId'],
+			role: role,
 			auth_data: tokenSet.refresh_token && JSON.stringify({ refreshToken: tokenSet.refresh_token }),
 		};
 
@@ -184,6 +214,11 @@ export class OAuth2AuthDriver extends LocalAuthDriver {
 				auth_data: userPayload.auth_data,
 			};
 
+			// Make sure a user's role gets updated if their oauth group or role mapping changes
+			if (this.config['roleMapping']) {
+				emitPayload['role'] = role;
+			}
+
 			if (syncUserInfo) {
 				emitPayload = {
 					...emitPayload,
@@ -193,6 +228,8 @@ export class OAuth2AuthDriver extends LocalAuthDriver {
 				};
 			}
 
+			const schema = await getSchema();
+
 			const updatedUserPayload = await emitter.emitFilter(
 				`auth.update`,
 				emitPayload,
@@ -201,12 +238,13 @@ export class OAuth2AuthDriver extends LocalAuthDriver {
 					provider: this.config['provider'],
 					providerPayload: { accessToken: tokenSet.access_token, idToken: tokenSet.id_token, userInfo },
 				},
-				{ database: getDatabase(), schema: this.schema, accountability: null },
+				{ database: getDatabase(), schema, accountability: null },
 			);
 
 			// Update user to update refresh_token and other properties that might have changed
 			if (Object.values(updatedUserPayload).some((value) => value !== undefined)) {
-				await this.usersService.updateOne(userId, updatedUserPayload);
+				const usersService = this.getUsersService(schema);
+				await usersService.updateOne(userId, updatedUserPayload);
 			}
 
 			return userId;
@@ -218,6 +256,8 @@ export class OAuth2AuthDriver extends LocalAuthDriver {
 			throw new InvalidCredentialsError();
 		}
 
+		const schema = await getSchema();
+
 		// Run hook so the end user has the chance to augment the
 		// user that is about to be created
 		const updatedUserPayload = await emitter.emitFilter(
@@ -228,11 +268,12 @@ export class OAuth2AuthDriver extends LocalAuthDriver {
 				provider: this.config['provider'],
 				providerPayload: { accessToken: tokenSet.access_token, idToken: tokenSet.id_token, userInfo },
 			},
-			{ database: getDatabase(), schema: this.schema, accountability: null },
+			{ database: getDatabase(), schema, accountability: null },
 		);
 
 		try {
-			await this.usersService.createOne(updatedUserPayload);
+			const usersService = this.getUsersService(schema);
+			await usersService.createOne(updatedUserPayload);
 		} catch (e) {
 			if (isDirectusError(e, ErrorCode.RecordNotUnique)) {
 				logger.warn(e, '[OAuth2] Failed to register user. User not unique');
@@ -268,7 +309,9 @@ export class OAuth2AuthDriver extends LocalAuthDriver {
 
 				// Update user refreshToken if provided
 				if (tokenSet.refresh_token) {
-					await this.usersService.updateOne(user.id, {
+					const usersService = this.getUsersService(await getSchema());
+
+					await usersService.updateOne(user.id, {
 						auth_data: JSON.stringify({ refreshToken: tokenSet.refresh_token }),
 					});
 				}
@@ -309,29 +352,48 @@ export function createOAuth2AuthRouter(providerName: string): Router {
 	const router = Router();
 	const env = useEnv();
 
+	router.use(checkSsoEnabled);
+
 	router.get(
 		'/',
 		(req, res) => {
 			const provider = getAuthProvider(providerName) as OAuth2AuthDriver;
 			const codeVerifier = provider.generateCodeVerifier();
 			const prompt = !!req.query['prompt'];
-			const redirect = req.query['redirect'];
+			const otp = req.query['otp'];
+			let redirect = req.query['redirect'];
 
-			if (isLoginRedirectAllowed(redirect, providerName) === false) {
+			try {
+				redirect = resolveLoginRedirect(redirect, { provider: providerName });
+			} catch (e) {
+				useLogger().error(e);
 				throw new InvalidPayloadError({ reason: `URL "${redirect}" can't be used to redirect after login` });
 			}
 
-			const token = jwt.sign({ verifier: codeVerifier, redirect, prompt }, getSecret(), {
-				expiresIn: '5m',
-				issuer: 'directus',
-			});
+			const callbackUrl = generateCallbackUrl(providerName, `${req.protocol}://${req.get('host')}`);
+
+			const token = jwt.sign(
+				{
+					verifier: codeVerifier,
+					redirect,
+					prompt,
+					otp,
+					callbackUrl,
+				},
+				getSecret(),
+				{
+					expiresIn: '5m',
+					issuer: 'directus',
+				},
+			);
 
 			res.cookie(`oauth2.${providerName}`, token, {
 				httpOnly: true,
 				sameSite: 'lax',
+				secure: Boolean(env[`AUTH_${providerName.toUpperCase()}_COOKIE_SECURE`]),
 			});
 
-			return res.redirect(provider.generateAuthUrl(codeVerifier, prompt));
+			return res.redirect(provider.generateAuthUrl(codeVerifier, prompt, callbackUrl));
 		},
 		respond,
 	);
@@ -353,19 +415,20 @@ export function createOAuth2AuthRouter(providerName: string): Router {
 			let tokenData;
 
 			try {
-				tokenData = jwt.verify(req.cookies[`oauth2.${providerName}`], getSecret(), {
-					issuer: 'directus',
-				}) as {
+				tokenData = verifyJWT(req.cookies[`oauth2.${providerName}`], getSecret()) as {
 					verifier: string;
 					redirect?: string;
 					prompt: boolean;
+					otp?: string;
+					callbackUrl?: string;
 				};
 			} catch (e: any) {
 				logger.warn(e, `[OAuth2] Couldn't verify OAuth2 cookie`);
 				throw new InvalidCredentialsError();
 			}
 
-			const { verifier, redirect, prompt } = tokenData;
+			const { verifier, prompt, otp, callbackUrl } = tokenData;
+			let { redirect } = tokenData;
 
 			const accountability: Accountability = createDefaultAccountability({
 				ip: getIPFromReq(req),
@@ -395,8 +458,9 @@ export function createOAuth2AuthRouter(providerName: string): Router {
 						code: req.query['code'],
 						codeVerifier: verifier,
 						state: req.query['state'],
+						callbackUrl,
 					},
-					{ session: authMode === 'session' },
+					{ session: authMode === 'session', ...(otp ? { otp: String(otp) } : {}) },
 				);
 			} catch (error: any) {
 				// Prompt user for a new refresh_token if invalidated
@@ -422,11 +486,28 @@ export function createOAuth2AuthRouter(providerName: string): Router {
 
 			const { accessToken, refreshToken, expires } = authResponse;
 
+			try {
+				const claims = verifyJWT(accessToken, getSecret()) as any;
+
+				if (claims?.enforce_tfa === true) {
+					const url = new Url(env.PUBLIC_URL).addPath('admin', 'tfa-setup');
+
+					if (redirect) {
+						url.setQuery('redirect', redirect);
+						url.setQuery('provider', providerName);
+					}
+
+					redirect = url.toString();
+				}
+			} catch (e) {
+				logger.warn(e, `[OAuth2] Unexpected error during OAuth2 login`);
+			}
+
 			if (redirect) {
 				if (authMode === 'session') {
-					res.cookie(env['SESSION_COOKIE_NAME'] as string, accessToken, SESSION_COOKIE_OPTIONS);
+					res.cookie(env.SESSION_COOKIE_NAME, accessToken, SESSION_COOKIE_OPTIONS);
 				} else {
-					res.cookie(env['REFRESH_TOKEN_COOKIE_NAME'] as string, refreshToken, REFRESH_COOKIE_OPTIONS);
+					res.cookie(env.REFRESH_TOKEN_COOKIE_NAME, refreshToken, REFRESH_COOKIE_OPTIONS);
 				}
 
 				return res.redirect(redirect);

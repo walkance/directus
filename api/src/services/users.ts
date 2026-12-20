@@ -1,24 +1,34 @@
+import { performance } from 'perf_hooks';
+import { USER_INACTIVE_LICENSE_STATUS } from '@directus/constants';
 import { useEnv } from '@directus/env';
-import { ForbiddenError, InvalidPayloadError, RecordNotUniqueError } from '@directus/errors';
-import type { Item, PrimaryKey, RegisterUserInput, User } from '@directus/types';
+import { ForbiddenError, InvalidInviteError, InvalidPayloadError, RecordNotUniqueError } from '@directus/errors';
+import type {
+	AbstractServiceOptions,
+	Item,
+	MutationOptions,
+	PrimaryKey,
+	RegisterUserInput,
+	User,
+} from '@directus/types';
+import { UserIntegrityCheckFlag } from '@directus/types';
 import { getSimpleHash, toArray, validatePayload } from '@directus/utils';
 import { FailedValidationError, joiValidationErrorItemToErrorExtensions } from '@directus/validation';
 import Joi from 'joi';
 import jwt from 'jsonwebtoken';
 import { isEmpty } from 'lodash-es';
-import { performance } from 'perf_hooks';
 import { clearSystemCache } from '../cache.js';
+import { DEFAULT_AUTH_PROVIDER } from '../constants.js';
 import getDatabase from '../database/index.js';
+import { getEntitlementManager } from '../license/index.js';
 import { useLogger } from '../logger/index.js';
+import { validateAccess } from '../permissions/modules/validate-access/validate-access.js';
 import { validateRemainingAdminUsers } from '../permissions/modules/validate-remaining-admin/validate-remaining-admin-users.js';
 import { createDefaultAccountability } from '../permissions/utils/create-default-accountability.js';
-import type { AbstractServiceOptions, MutationOptions } from '../types/index.js';
 import { getSecret } from '../utils/get-secret.js';
 import isUrlAllowed from '../utils/is-url-allowed.js';
 import { verifyJWT } from '../utils/jwt.js';
 import { stall } from '../utils/stall.js';
 import { Url } from '../utils/url.js';
-import { UserIntegrityCheckFlag } from '../utils/validate-user-count-integrity.js';
 import { ItemsService } from './items.js';
 import { MailService } from './mail/index.js';
 import { SettingsService } from './settings.js';
@@ -48,6 +58,7 @@ export class UsersService extends ItemsService {
 			throw new RecordNotUniqueError({
 				collection: 'directus_users',
 				field: 'email',
+				value: '[' + String(duplicates) + ']',
 			});
 		}
 
@@ -66,6 +77,7 @@ export class UsersService extends ItemsService {
 			throw new RecordNotUniqueError({
 				collection: 'directus_users',
 				field: 'email',
+				value: '[' + String(emails) + ']',
 			});
 		}
 	}
@@ -108,13 +120,30 @@ export class UsersService extends ItemsService {
 	}
 
 	/**
+	 * Clear users' sessions to log them out
+	 */
+	private async clearUserSessions(userKeys: PrimaryKey[], excludeSession?: string): Promise<void> {
+		if (excludeSession) {
+			await this.knex
+				.from('directus_sessions')
+				.whereIn('user', userKeys)
+				.andWhereNot('token', '=', excludeSession)
+				.delete();
+		} else {
+			await this.knex.from('directus_sessions').whereIn('user', userKeys).delete();
+		}
+	}
+
+	/**
 	 * Get basic information of user identified by email
 	 */
 	private async getUserByEmail(
 		email: string,
-	): Promise<{ id: string; role: string; status: string; password: string; email: string } | undefined> {
+	): Promise<
+		{ id: string; role: string; status: string; password: string; email: string; provider: string } | undefined
+	> {
 		return this.knex
-			.select('id', 'role', 'status', 'password', 'email')
+			.select('id', 'role', 'status', 'password', 'email', 'provider')
 			.from('directus_users')
 			.whereRaw(`LOWER(??) = ?`, ['email', email.toLowerCase()])
 			.first();
@@ -127,11 +156,11 @@ export class UsersService extends ItemsService {
 		const payload = { email, scope: 'invite' };
 
 		const token = jwt.sign(payload, getSecret(), {
-			expiresIn: env['USER_INVITE_TOKEN_TTL'] as string,
+			expiresIn: Math.floor(env.USER_INVITE_TOKEN_TTL / 1000),
 			issuer: 'directus',
 		});
 
-		return (url ? new Url(url) : new Url(env['PUBLIC_URL'] as string).addPath('admin', 'accept-invite'))
+		return (url ? new Url(url) : new Url(env.PUBLIC_URL).addPath('admin', 'accept-invite'))
 			.setQuery('token', token)
 			.toString();
 	}
@@ -151,8 +180,24 @@ export class UsersService extends ItemsService {
 				throw new FailedValidationError({
 					field: 'email',
 					type: 'email',
+					path: [],
 				});
 			}
+		}
+	}
+
+	/**
+	 * Block setting a non-default auth provider when the current license isn't entitled to SSO
+	 */
+	private checkProviderEntitlement(input: string | string[]): void {
+		const providers = Array.isArray(input) ? input : [input];
+
+		const hasCustomProvider = providers.some((provider) => provider && provider !== DEFAULT_AUTH_PROVIDER);
+
+		if (hasCustomProvider && !getEntitlementManager().isEntitled('sso_enabled')) {
+			throw new InvalidPayloadError({
+				reason: `Setting a custom "provider" isn't included in the current license`,
+			});
 		}
 	}
 
@@ -168,6 +213,10 @@ export class UsersService extends ItemsService {
 
 			if ('password' in data) {
 				await this.checkPasswordPolicy([data['password']]);
+			}
+
+			if ('provider' in data) {
+				this.checkProviderEntitlement(data['provider']);
 			}
 		} catch (err: any) {
 			opts.preMutationError = err;
@@ -190,6 +239,7 @@ export class UsersService extends ItemsService {
 	override async createMany(data: Partial<Item>[], opts: MutationOptions = {}): Promise<PrimaryKey[]> {
 		const emails = data.map((payload) => payload['email']).filter((email) => email);
 		const passwords = data.map((payload) => payload['password']).filter((password) => password);
+		const providers = data.map((payload) => payload['provider']).filter((provider) => provider);
 		const someActive = data.some((payload) => !('status' in payload) || payload['status'] === 'active');
 
 		try {
@@ -200,6 +250,10 @@ export class UsersService extends ItemsService {
 
 			if (passwords.length) {
 				await this.checkPasswordPolicy(passwords);
+			}
+
+			if (providers.length) {
+				this.checkProviderEntitlement(providers);
 			}
 		} catch (err: any) {
 			opts.preMutationError = err;
@@ -238,6 +292,7 @@ export class UsersService extends ItemsService {
 					throw new RecordNotUniqueError({
 						collection: 'directus_users',
 						field: 'email',
+						value: data['email'],
 					});
 				}
 
@@ -257,6 +312,8 @@ export class UsersService extends ItemsService {
 				if (this.accountability && this.accountability.admin !== true) {
 					throw new InvalidPayloadError({ reason: `You can't change the "provider" value manually` });
 				}
+
+				this.checkProviderEntitlement(data['provider']);
 
 				data['auth_data'] = null;
 			}
@@ -282,7 +339,8 @@ export class UsersService extends ItemsService {
 				opts.userIntegrityCheckFlags =
 					(opts.userIntegrityCheckFlags ?? UserIntegrityCheckFlag.None) | UserIntegrityCheckFlag.UserLimits;
 			} else {
-				opts.userIntegrityCheckFlags = UserIntegrityCheckFlag.All;
+				opts.userIntegrityCheckFlags =
+					(opts.userIntegrityCheckFlags ?? UserIntegrityCheckFlag.None) | UserIntegrityCheckFlag.RemainingAdmins;
 			}
 		}
 
@@ -291,6 +349,12 @@ export class UsersService extends ItemsService {
 		}
 
 		const result = await super.updateMany(keys, data, opts);
+
+		if (data['status'] !== undefined && data['status'] !== 'active') {
+			await this.clearUserSessions(keys);
+		} else if (data['password'] !== undefined || data['email'] !== undefined) {
+			await this.clearUserSessions(keys, this.accountability?.session);
+		}
 
 		// Only clear the caches if the role has been updated
 		if ('role' in data) {
@@ -304,6 +368,18 @@ export class UsersService extends ItemsService {
 	 * Delete multiple users by primary key
 	 */
 	override async deleteMany(keys: PrimaryKey[], opts: MutationOptions = {}): Promise<PrimaryKey[]> {
+		if (this.accountability) {
+			await validateAccess(
+				{
+					collection: 'directus_users',
+					action: 'delete',
+					accountability: this.accountability,
+					primaryKeys: keys,
+				},
+				{ knex: this.knex, schema: this.schema },
+			);
+		}
+
 		if (opts?.onRequireUserIntegrityCheck) {
 			opts.onRequireUserIntegrityCheck(opts?.userIntegrityCheckFlags ?? UserIntegrityCheckFlag.None);
 		} else {
@@ -320,6 +396,11 @@ export class UsersService extends ItemsService {
 		await this.knex('directus_versions').update({ user_updated: null }).whereIn('user_updated', keys);
 
 		await super.deleteMany(keys, opts);
+		await this.clearUserSessions(keys);
+
+		// `super.deleteMany` doesn't set integrity flags, so clear explicitly.
+		await getEntitlementManager().clearCache('seats', 'sso_enabled');
+
 		return keys;
 	}
 
@@ -327,7 +408,7 @@ export class UsersService extends ItemsService {
 		const opts: MutationOptions = {};
 
 		try {
-			if (url && isUrlAllowed(url, env['USER_INVITE_URL_ALLOW_LIST'] as string) === false) {
+			if (url && isUrlAllowed(url, env.USER_INVITE_URL_ALLOW_LIST) === false) {
 				throw new InvalidPayloadError({ reason: `URL "${url}" can't be used to invite users` });
 			}
 		} catch (err: any) {
@@ -388,7 +469,7 @@ export class UsersService extends ItemsService {
 		const user = await this.getUserByEmail(email);
 
 		if (user?.status !== 'invited') {
-			throw new InvalidPayloadError({ reason: `Email address ${email} hasn't been invited` });
+			throw new InvalidInviteError();
 		}
 
 		// Allow unauthenticated update
@@ -397,20 +478,20 @@ export class UsersService extends ItemsService {
 			schema: this.schema,
 		});
 
-		await service.updateOne(user.id, { password, status: 'active' });
+		const { allowed: isWithinLicenseLimits } = await getEntitlementManager().check('seats');
+		const status = isWithinLicenseLimits ? 'active' : USER_INACTIVE_LICENSE_STATUS;
+
+		await service.updateOne(user.id, { password, status });
 	}
 
 	async registerUser(input: RegisterUserInput) {
-		if (
-			input.verification_url &&
-			isUrlAllowed(input.verification_url, env['USER_REGISTER_URL_ALLOW_LIST'] as string) === false
-		) {
+		if (input.verification_url && isUrlAllowed(input.verification_url, env.USER_REGISTER_URL_ALLOW_LIST) === false) {
 			throw new InvalidPayloadError({
 				reason: `URL "${input.verification_url}" can't be used to verify registered users`,
 			});
 		}
 
-		const STALL_TIME = env['REGISTER_STALL_TIME'] as number;
+		const STALL_TIME = env.REGISTER_STALL_TIME;
 		const timeStart = performance.now();
 		const serviceOptions: AbstractServiceOptions = { accountability: this.accountability, schema: this.schema };
 		const settingsService = new SettingsService(serviceOptions);
@@ -464,30 +545,34 @@ export class UsersService extends ItemsService {
 
 		if (hasEmailVerification) {
 			const mailService = new MailService(serviceOptions);
-			const payload = { email: input.email, scope: 'pending-registration' };
 
-			const token = jwt.sign(payload, env['SECRET'] as string, {
-				expiresIn: env['EMAIL_VERIFICATION_TOKEN_TTL'] as string,
+			// Prefer stored email on existing, it can differ from the provided one depending on the database collation
+			const verificationEmail = user?.email ?? input.email;
+
+			const payload = { email: verificationEmail, scope: 'pending-registration' };
+
+			const token = jwt.sign(payload, getSecret(), {
+				expiresIn: Math.floor(env.EMAIL_VERIFICATION_TOKEN_TTL / 1000),
 				issuer: 'directus',
 			});
 
 			const verificationUrl = (
 				input.verification_url
 					? new Url(input.verification_url)
-					: new Url(env['PUBLIC_URL'] as string).addPath('users', 'register', 'verify-email')
+					: new Url(env.PUBLIC_URL).addPath('users', 'register', 'verify-email')
 			)
 				.setQuery('token', token)
 				.toString();
 
 			mailService
 				.send({
-					to: input.email,
+					to: verificationEmail,
 					subject: 'Verify your email address', // TODO: translate after theres support for internationalized emails
 					template: {
 						name: 'user-registration',
 						data: {
 							url: verificationUrl,
-							email: input.email,
+							email: verificationEmail,
 							first_name,
 							last_name,
 						},
@@ -502,7 +587,7 @@ export class UsersService extends ItemsService {
 	}
 
 	async verifyRegistration(token: string): Promise<string> {
-		const { email, scope } = verifyJWT(token, env['SECRET'] as string) as {
+		const { email, scope } = verifyJWT(token, getSecret()) as {
 			email: string;
 			scope: string;
 		};
@@ -524,6 +609,10 @@ export class UsersService extends ItemsService {
 		const STALL_TIME = 500;
 		const timeStart = performance.now();
 
+		if (url && isUrlAllowed(url, env.PASSWORD_RESET_URL_ALLOW_LIST) === false) {
+			throw new InvalidPayloadError({ reason: `URL "${url}" can't be used to reset passwords` });
+		}
+
 		const user = await this.getUserByEmail(email);
 
 		if (user?.status !== 'active') {
@@ -531,8 +620,9 @@ export class UsersService extends ItemsService {
 			throw new ForbiddenError();
 		}
 
-		if (url && isUrlAllowed(url, env['PASSWORD_RESET_URL_ALLOW_LIST'] as string) === false) {
-			throw new InvalidPayloadError({ reason: `URL "${url}" can't be used to reset passwords` });
+		if (user.provider !== DEFAULT_AUTH_PROVIDER) {
+			await stall(STALL_TIME, timeStart);
+			throw new ForbiddenError();
 		}
 
 		const mailService = new MailService({
@@ -544,7 +634,7 @@ export class UsersService extends ItemsService {
 		const payload = { email: user.email, scope: 'password-reset', hash: getSimpleHash('' + user.password) };
 		const token = jwt.sign(payload, getSecret(), { expiresIn: '1d', issuer: 'directus' });
 
-		const acceptUrl = (url ? new Url(url) : new Url(env['PUBLIC_URL'] as string).addPath('admin', 'reset-password'))
+		const acceptUrl = (url ? new Url(url) : new Url(env.PUBLIC_URL).addPath('admin', 'reset-password'))
 			.setQuery('token', token)
 			.toString();
 
@@ -570,7 +660,7 @@ export class UsersService extends ItemsService {
 	}
 
 	async resetPassword(token: string, password: string): Promise<void> {
-		const { email, scope, hash } = jwt.verify(token, getSecret(), { issuer: 'directus' }) as {
+		const { email, scope, hash } = verifyJWT(token, getSecret()) as {
 			email: string;
 			scope: string;
 			hash: string;

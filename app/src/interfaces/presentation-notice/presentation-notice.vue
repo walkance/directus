@@ -1,7 +1,5 @@
 <script setup lang="ts">
-import { useI18n } from 'vue-i18n';
-
-const { t } = useI18n();
+import VNotice from '@/components/v-notice.vue';
 
 withDefaults(
 	defineProps<{
@@ -18,9 +16,9 @@ withDefaults(
 
 <template>
 	<div class="presentation-notice">
-		<v-notice :icon="icon" :type="color">
-			<div v-md="text ?? t('interfaces.presentation-notice.no_text')" />
-		</v-notice>
+		<VNotice :icon="icon" :type="color">
+			<div v-md="text ?? $t('interfaces.presentation-notice.no_text')" />
+		</VNotice>
 	</div>
 </template>
 
@@ -31,5 +29,14 @@ withDefaults(
 	&:hover {
 		color: var(--theme--primary-accent);
 	}
+}
+
+:deep(code) {
+	padding: 0.125rem 0.25rem;
+	font-family: var(--theme--fonts--monospace--font-family), monospace;
+	font-size: 0.875em;
+	background-color: var(--theme--background-normal);
+	border-radius: var(--theme--border-radius);
+	white-space: nowrap;
 }
 </style>

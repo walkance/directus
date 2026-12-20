@@ -4,18 +4,21 @@
  * https://tus.io/
  */
 import { useEnv } from '@directus/env';
+import { isDirectusError } from '@directus/errors';
 import type { Driver, TusDriver } from '@directus/storage';
 import { supportsTus } from '@directus/storage';
 import type { Accountability, File, SchemaOverview } from '@directus/types';
-import { toArray } from '@directus/utils';
-import { Server, EVENTS } from '@tus/server';
-import { RESUMABLE_UPLOADS } from '../../constants.js';
+import { Server } from '@tus/server';
+import { pick } from 'lodash-es';
+import { FILE_UPLOADS, RESUMABLE_UPLOADS } from '../../constants.js';
+import getDatabase from '../../database/index.js';
+import emitter from '../../emitter.js';
 import { getStorage } from '../../storage/index.js';
+import { getSchema } from '../../utils/get-schema.js';
 import { extractMetadata } from '../files/lib/extract-metadata.js';
 import { ItemsService } from '../index.js';
 import { TusDataStore } from './data-store.js';
 import { getTusLocker } from './lockers.js';
-import { pick } from 'lodash-es';
 
 type Context = {
 	schema: SchemaOverview;
@@ -25,7 +28,7 @@ type Context = {
 async function createTusStore(context: Context) {
 	const env = useEnv();
 	const storage = await getStorage();
-	const location = toArray(env['STORAGE_LOCATIONS'] as string)[0]!;
+	const location = env.STORAGE_LOCATIONS[0]!;
 	const driver: Driver | TusDriver = storage.location(location);
 
 	if (!supportsTus(driver)) {
@@ -49,10 +52,12 @@ export async function createTusServer(context: Context): Promise<[Server, () => 
 		path: '/files/tus',
 		datastore: store,
 		locker: getTusLocker(),
-		...(RESUMABLE_UPLOADS.MAX_SIZE !== null && { maxSize: RESUMABLE_UPLOADS.MAX_SIZE }),
-		async onUploadFinish(req: any, res, upload) {
+		...(FILE_UPLOADS.MAX_SIZE !== undefined && { maxSize: FILE_UPLOADS.MAX_SIZE }),
+		async onUploadFinish(_req: any, upload) {
+			const schema = await getSchema();
+
 			const service = new ItemsService<File>('directus_files', {
-				schema: req.schema,
+				schema,
 			});
 
 			const file = (
@@ -62,44 +67,70 @@ export async function createTusServer(context: Context): Promise<[Server, () => 
 				})
 			)[0];
 
-			if (!file) return res;
+			if (!file) return {};
 
-			// update metadata when file is replaced
-			if (file.tus_data?.['metadata']?.['replace_id']) {
-				const newFile = await service.readOne(file.tus_data['metadata']['replace_id']);
-				const updateFields = pick(file, ['filename_download', 'filesize', 'type']);
+			const targetId = upload.metadata!['id']!;
+			const isReplacement = targetId !== file.id;
 
-				const metadata = await extractMetadata(newFile.storage, {
-					...newFile,
-					...updateFields,
-				});
+			let targetFile: File;
+			let uploadFields: Partial<File>;
 
-				await service.updateOne(file.tus_data['metadata']['replace_id'], {
-					...updateFields,
-					...metadata,
-				});
-
-				await service.deleteOne(file.id);
+			if (isReplacement) {
+				targetFile = await service.readOne(targetId);
+				uploadFields = pick(file, ['filename_download', 'filesize', 'type']);
 			} else {
-				const metadata = await extractMetadata(file.storage, file);
-
-				await service.updateOne(file.id, {
-					...metadata,
-					tus_id: null,
-					tus_data: null,
-				});
+				targetFile = file;
+				// on create, clear tus tracking fields to avoid cleanup
+				uploadFields = { tus_id: null, tus_data: null };
 			}
 
-			return res;
+			const metadata = await extractMetadata(targetFile.storage, { ...targetFile, ...uploadFields });
+
+			const fileUpdates = { ...uploadFields, ...metadata, uploaded_on: new Date().toISOString() };
+
+			await service.updateOne(targetId, fileUpdates);
+
+			// Remove the tmp db record created for replacement
+			if (isReplacement) {
+				await service.deleteOne(file.id);
+			}
+
+			// Reconstruct full data for event payload
+			const fileData = { ...targetFile, ...fileUpdates, id: targetId };
+
+			emitter.emitAction(
+				'files.upload',
+				{
+					payload: fileData,
+					key: fileData.id,
+					collection: 'directus_files',
+				},
+				{
+					schema,
+					database: getDatabase(),
+					accountability: context.accountability ?? null,
+				},
+			);
+
+			return {
+				headers: {
+					'Directus-File-Id': upload.metadata!['id']!,
+				},
+			};
+		},
+		onResponseError(_req, err) {
+			if (isDirectusError(err)) {
+				return { status_code: err.status, body: err.message + '\n' };
+			}
+
+			return;
 		},
 		generateUrl(_req, opts) {
-			return env['PUBLIC_URL'] + '/files/tus/' + opts.id;
+			return env.PUBLIC_URL + '/files/tus/' + opts.id;
 		},
-		relativeLocation: String(env['PUBLIC_URL']).startsWith('http'),
-	});
-
-	server.on(EVENTS.POST_CREATE, async (_req, res, upload) => {
-		res.setHeader('Directus-File-Id', upload.metadata!['id']!);
+		allowedHeaders: env.CORS_ALLOWED_HEADERS,
+		exposedHeaders: env.CORS_EXPOSED_HEADERS,
+		relativeLocation: env.PUBLIC_URL.startsWith('http'),
 	});
 
 	return [server, cleanup];

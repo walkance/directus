@@ -10,12 +10,13 @@ import {
 	ServiceUnavailableError,
 } from '@directus/errors';
 import type { Accountability } from '@directus/types';
-import { parseJSON } from '@directus/utils';
+import { parseJSON, toArray } from '@directus/utils';
 import express, { Router } from 'express';
 import { flatten } from 'flat';
 import jwt from 'jsonwebtoken';
+import type { StringValue } from 'ms';
 import type { Client } from 'openid-client';
-import { errors, generators, Issuer } from 'openid-client';
+import { custom, errors, generators, Issuer } from 'openid-client';
 import { getAuthProvider } from '../../auth.js';
 import { REFRESH_COOKIE_OPTIONS, SESSION_COOKIE_OPTIONS } from '../../constants.js';
 import getDatabase from '../../database/index.js';
@@ -24,53 +25,48 @@ import { useLogger } from '../../logger/index.js';
 import { respond } from '../../middleware/respond.js';
 import { createDefaultAccountability } from '../../permissions/utils/create-default-accountability.js';
 import { AuthenticationService } from '../../services/authentication.js';
-import { UsersService } from '../../services/users.js';
 import type { AuthData, AuthDriverOptions, User } from '../../types/index.js';
 import type { RoleMap } from '../../types/rolemap.js';
 import asyncHandler from '../../utils/async-handler.js';
 import { getConfigFromEnv } from '../../utils/get-config-from-env.js';
 import { getIPFromReq } from '../../utils/get-ip-from-req.js';
+import { getSchema } from '../../utils/get-schema.js';
 import { getSecret } from '../../utils/get-secret.js';
-import { isLoginRedirectAllowed } from '../../utils/is-login-redirect-allowed.js';
+import { verifyJWT } from '../../utils/jwt.js';
 import { Url } from '../../utils/url.js';
+import { checkSsoEnabled } from '../utils/check-sso-enabled.js';
+import { generateCallbackUrl } from '../utils/generate-callback-url.js';
+import { resolveLoginRedirect } from '../utils/resolve-login-redirect.js';
 import { LocalAuthDriver } from './local.js';
 
 export class OpenIDAuthDriver extends LocalAuthDriver {
-	client: Promise<Client>;
-	redirectUrl: string;
-	usersService: UsersService;
+	client: null | Client;
 	config: Record<string, any>;
 	roleMap: RoleMap;
 
 	constructor(options: AuthDriverOptions, config: Record<string, any>) {
 		super(options, config);
 
-		const env = useEnv();
 		const logger = useLogger();
 
-		const { issuerUrl, clientId, clientSecret, ...additionalConfig } = config;
+		const {
+			issuerUrl,
+			clientId,
+			clientSecret,
+			clientPrivateKeys,
+			clientTokenEndpointAuthMethod,
+			provider,
+			issuerDiscoveryMustSucceed,
+		} = config;
 
-		if (!issuerUrl || !clientId || !clientSecret || !additionalConfig['provider']) {
+		const isPrivateKeyJwtAuthMethod = clientTokenEndpointAuthMethod === 'private_key_jwt';
+
+		if (!issuerUrl || !clientId || !(clientSecret || (isPrivateKeyJwtAuthMethod && clientPrivateKeys)) || !provider) {
 			logger.error('Invalid provider config');
-			throw new InvalidProviderConfigError({ provider: additionalConfig['provider'] });
+			throw new InvalidProviderConfigError({ provider });
 		}
 
-		const redirectUrl = new Url(env['PUBLIC_URL'] as string).addPath(
-			'auth',
-			'login',
-			additionalConfig['provider'],
-			'callback',
-		);
-
-		const clientOptionsOverrides = getConfigFromEnv(
-			`AUTH_${config['provider'].toUpperCase()}_CLIENT_`,
-			[`AUTH_${config['provider'].toUpperCase()}_CLIENT_ID`, `AUTH_${config['provider'].toUpperCase()}_CLIENT_SECRET`],
-			'underscore',
-		);
-
-		this.redirectUrl = redirectUrl.toString();
-		this.usersService = new UsersService({ knex: this.knex, schema: this.schema });
-		this.config = additionalConfig;
+		this.config = config;
 		this.roleMap = {};
 
 		const roleMapping = this.config['roleMapping'];
@@ -89,47 +85,99 @@ export class OpenIDAuthDriver extends LocalAuthDriver {
 			throw new InvalidProviderError();
 		}
 
-		this.client = new Promise((resolve, reject) => {
-			Issuer.discover(issuerUrl)
-				.then((issuer) => {
-					const supportedTypes = issuer.metadata['response_types_supported'] as string[] | undefined;
+		this.client = null;
 
-					if (!supportedTypes?.includes('code')) {
-						logger.error('OpenID provider does not support required code flow');
+		// preload client
+		this.getClient().catch((e) => {
+			logger.error(e, '[OpenID] Failed to fetch provider config');
 
-						reject(
-							new InvalidProviderConfigError({
-								provider: additionalConfig['provider'],
-							}),
-						);
-					}
+			if (issuerDiscoveryMustSucceed !== false) {
+				logger.error(
+					`AUTH_${provider.toUpperCase()}_ISSUER_DISCOVERY_MUST_SUCCEED is enabled and discovery failed, exiting`,
+				);
 
-					resolve(
-						new issuer.Client({
-							client_id: clientId,
-							client_secret: clientSecret,
-							redirect_uris: [this.redirectUrl],
-							response_types: ['code'],
-							...clientOptionsOverrides,
-						}),
-					);
-				})
-				.catch((e) => {
-					logger.error(e, '[OpenID] Failed to fetch provider config');
-					process.exit(1);
-				});
+				process.exit(1);
+			}
 		});
+	}
+
+	private async getClient() {
+		if (this.client) return this.client;
+
+		const logger = useLogger();
+
+		const { issuerUrl, clientId, clientSecret, clientPrivateKeys, clientTokenEndpointAuthMethod, provider } =
+			this.config;
+
+		const isPrivateKeyJwtAuthMethod = clientTokenEndpointAuthMethod === 'private_key_jwt';
+
+		// extract client http overrides/options
+		const clientHttpOptions = getConfigFromEnv(`AUTH_${provider.toUpperCase()}_CLIENT_HTTP_`);
+
+		if (clientHttpOptions) {
+			Issuer[custom.http_options] = (_, options) => {
+				return {
+					...options,
+					...clientHttpOptions,
+				};
+			};
+		}
+
+		const issuer = await Issuer.discover(issuerUrl);
+
+		const supportedTypes = issuer.metadata['response_types_supported'] as string[] | undefined;
+
+		if (!supportedTypes?.includes('code')) {
+			logger.error('OpenID provider does not support required code flow');
+			throw new InvalidProviderConfigError({
+				provider,
+			});
+		}
+
+		// extract client overrides/options excluding CLIENT_ID and CLIENT_SECRET as they are passed directly
+		const clientOptionsOverrides = getConfigFromEnv(`AUTH_${provider.toUpperCase()}_CLIENT_`, {
+			omitKey: [
+				`AUTH_${provider.toUpperCase()}_CLIENT_ID`,
+				`AUTH_${provider.toUpperCase()}_CLIENT_SECRET`,
+				`AUTH_${provider.toUpperCase()}_CLIENT_PRIVATE_KEYS`,
+			],
+			omitPrefix: [`AUTH_${provider.toUpperCase()}_CLIENT_HTTP_`],
+			type: 'underscore',
+		});
+
+		const client = new issuer.Client(
+			{
+				client_id: clientId,
+				...(!isPrivateKeyJwtAuthMethod && { client_secret: clientSecret }),
+				response_types: ['code'],
+				...clientOptionsOverrides,
+			},
+			isPrivateKeyJwtAuthMethod ? { keys: clientPrivateKeys } : undefined,
+		);
+
+		if (clientHttpOptions) {
+			client[custom.http_options] = (_, options) => {
+				return {
+					...options,
+					...clientHttpOptions,
+				};
+			};
+		}
+
+		this.client = client;
+
+		return client;
 	}
 
 	generateCodeVerifier(): string {
 		return generators.codeVerifier();
 	}
 
-	async generateAuthUrl(codeVerifier: string, prompt = false): Promise<string> {
+	async generateAuthUrl(codeVerifier: string, prompt = false, callbackUrl?: string): Promise<string> {
 		const { plainCodeChallenge } = this.config;
 
 		try {
-			const client = await this.client;
+			const client = await this.getClient();
 			const codeChallenge = plainCodeChallenge ? codeVerifier : generators.codeChallenge(codeVerifier);
 			const paramsConfig = typeof this.config['params'] === 'object' ? this.config['params'] : {};
 
@@ -143,6 +191,7 @@ export class OpenIDAuthDriver extends LocalAuthDriver {
 				// Some providers require state even with PKCE
 				state: codeChallenge,
 				nonce: codeChallenge,
+				redirect_uri: callbackUrl,
 			});
 		} catch (e) {
 			throw handleError(e);
@@ -173,14 +222,14 @@ export class OpenIDAuthDriver extends LocalAuthDriver {
 		let userInfo;
 
 		try {
-			const client = await this.client;
+			const client = await this.getClient();
 
 			const codeChallenge = plainCodeChallenge
 				? payload['codeVerifier']
 				: generators.codeChallenge(payload['codeVerifier']);
 
 			tokenSet = await client.callback(
-				this.redirectUrl,
+				payload['callbackUrl'],
 				{ code: payload['code'], state: payload['state'], iss: payload['iss'] },
 				{ code_verifier: payload['codeVerifier'], state: codeChallenge, nonce: codeChallenge },
 			);
@@ -199,9 +248,9 @@ export class OpenIDAuthDriver extends LocalAuthDriver {
 
 		let role = this.config['defaultRoleId'];
 		const groupClaimName: string = this.config['groupClaimName'] ?? 'groups';
-		const groups = userInfo[groupClaimName];
+		const groups = userInfo[groupClaimName] ? toArray(userInfo[groupClaimName]) : [];
 
-		if (Array.isArray(groups)) {
+		if (groups.length > 0) {
 			for (const key in this.roleMap) {
 				if (groups.includes(key)) {
 					// Overwrite default role if user is member of a group specified in roleMap
@@ -209,7 +258,7 @@ export class OpenIDAuthDriver extends LocalAuthDriver {
 					break;
 				}
 			}
-		} else {
+		} else if (Object.keys(this.roleMap).length > 0) {
 			logger.debug(`[OpenID] Configured group claim with name "${groupClaimName}" does not exist or is empty.`);
 		}
 
@@ -260,6 +309,8 @@ export class OpenIDAuthDriver extends LocalAuthDriver {
 				};
 			}
 
+			const schema = await getSchema();
+
 			const updatedUserPayload = await emitter.emitFilter(
 				`auth.update`,
 				emitPayload,
@@ -268,12 +319,13 @@ export class OpenIDAuthDriver extends LocalAuthDriver {
 					provider: this.config['provider'],
 					providerPayload: { accessToken: tokenSet.access_token, idToken: tokenSet.id_token, userInfo },
 				},
-				{ database: getDatabase(), schema: this.schema, accountability: null },
+				{ database: getDatabase(), schema, accountability: null },
 			);
 
 			// Update user to update refresh_token and other properties that might have changed
 			if (Object.values(updatedUserPayload).some((value) => value !== undefined)) {
-				await this.usersService.updateOne(userId, updatedUserPayload);
+				const usersService = this.getUsersService(schema);
+				await usersService.updateOne(userId, updatedUserPayload);
 			}
 
 			return userId;
@@ -287,6 +339,8 @@ export class OpenIDAuthDriver extends LocalAuthDriver {
 			throw new InvalidCredentialsError();
 		}
 
+		const schema = await getSchema();
+
 		// Run hook so the end user has the chance to augment the
 		// user that is about to be created
 		const updatedUserPayload = await emitter.emitFilter(
@@ -297,11 +351,12 @@ export class OpenIDAuthDriver extends LocalAuthDriver {
 				provider: this.config['provider'],
 				providerPayload: { accessToken: tokenSet.access_token, idToken: tokenSet.id_token, userInfo },
 			},
-			{ database: getDatabase(), schema: this.schema, accountability: null },
+			{ database: getDatabase(), schema, accountability: null },
 		);
 
 		try {
-			await this.usersService.createOne(updatedUserPayload);
+			const usersService = this.getUsersService(schema);
+			await usersService.createOne(updatedUserPayload);
 		} catch (e) {
 			if (isDirectusError(e, ErrorCode.RecordNotUnique)) {
 				logger.warn(e, '[OpenID] Failed to register user. User not unique');
@@ -333,12 +388,14 @@ export class OpenIDAuthDriver extends LocalAuthDriver {
 
 		if (authData?.['refreshToken']) {
 			try {
-				const client = await this.client;
+				const client = await this.getClient();
 				const tokenSet = await client.refresh(authData['refreshToken']);
 
 				// Update user refreshToken if provided
 				if (tokenSet.refresh_token) {
-					await this.usersService.updateOne(user.id, {
+					const usersService = this.getUsersService(await getSchema());
+
+					await usersService.updateOne(user.id, {
 						auth_data: JSON.stringify({ refreshToken: tokenSet.refresh_token }),
 					});
 				}
@@ -379,29 +436,54 @@ export function createOpenIDAuthRouter(providerName: string): Router {
 	const env = useEnv();
 	const router = Router();
 
+	router.use(checkSsoEnabled);
+
 	router.get(
 		'/',
 		asyncHandler(async (req, res) => {
 			const provider = getAuthProvider(providerName) as OpenIDAuthDriver;
 			const codeVerifier = provider.generateCodeVerifier();
 			const prompt = !!req.query['prompt'];
-			const redirect = req.query['redirect'];
+			let redirect = req.query['redirect'];
+			const otp = req.query['otp'];
 
-			if (isLoginRedirectAllowed(redirect, providerName) === false) {
+			try {
+				redirect = resolveLoginRedirect(redirect, { provider: providerName });
+			} catch (e) {
+				useLogger().error(e);
 				throw new InvalidPayloadError({ reason: `URL "${redirect}" can't be used to redirect after login` });
 			}
 
-			const token = jwt.sign({ verifier: codeVerifier, redirect, prompt }, getSecret(), {
-				expiresIn: (env[`AUTH_${providerName.toUpperCase()}_LOGIN_TIMEOUT`] ?? '5m') as string,
-				issuer: 'directus',
-			});
+			const callbackUrl = generateCallbackUrl(providerName, `${req.protocol}://${req.get('host')}`);
+
+			const token = jwt.sign(
+				{
+					verifier: codeVerifier,
+					redirect,
+					prompt,
+					otp,
+					callbackUrl,
+				},
+				getSecret(),
+				{
+					expiresIn: (env[`AUTH_${providerName.toUpperCase()}_LOGIN_TIMEOUT`] ?? '5m') as StringValue | number,
+					issuer: 'directus',
+				},
+			);
 
 			res.cookie(`openid.${providerName}`, token, {
 				httpOnly: true,
 				sameSite: 'lax',
+				secure: Boolean(env[`AUTH_${providerName.toUpperCase()}_COOKIE_SECURE`]),
 			});
 
-			return res.redirect(await provider.generateAuthUrl(codeVerifier, prompt));
+			try {
+				return res.redirect(await provider.generateAuthUrl(codeVerifier, prompt, callbackUrl));
+			} catch {
+				return res.redirect(
+					new Url(env.PUBLIC_URL).addPath('admin', 'login').setQuery('reason', ErrorCode.ServiceUnavailable).toString(),
+				);
+			}
 		}),
 		respond,
 	);
@@ -418,24 +500,27 @@ export function createOpenIDAuthRouter(providerName: string): Router {
 	router.get(
 		'/callback',
 		asyncHandler(async (req, res, next) => {
+			const env = useEnv();
 			const logger = useLogger();
 
 			let tokenData;
 
 			try {
-				tokenData = jwt.verify(req.cookies[`openid.${providerName}`], getSecret(), {
-					issuer: 'directus',
-				}) as {
+				tokenData = verifyJWT(req.cookies[`openid.${providerName}`], getSecret()) as {
 					verifier: string;
 					redirect?: string;
 					prompt: boolean;
+					otp?: string;
+					callbackUrl?: string;
 				};
 			} catch (e: any) {
 				logger.warn(e, `[OpenID] Couldn't verify OpenID cookie`);
-				throw new InvalidCredentialsError();
+				const url = new Url(env.PUBLIC_URL).addPath('admin', 'login');
+				return res.redirect(`${url.toString()}?reason=${ErrorCode.InvalidCredentials}`);
 			}
 
-			const { verifier, redirect, prompt } = tokenData;
+			const { verifier, prompt, otp, callbackUrl } = tokenData;
+			let { redirect } = tokenData;
 
 			const accountability: Accountability = createDefaultAccountability({ ip: getIPFromReq(req) });
 
@@ -464,8 +549,9 @@ export function createOpenIDAuthRouter(providerName: string): Router {
 						codeVerifier: verifier,
 						state: req.query['state'],
 						iss: req.query['iss'],
+						callbackUrl,
 					},
-					{ session: authMode === 'session' },
+					{ session: authMode === 'session', ...(otp ? { otp: String(otp) } : {}) },
 				);
 			} catch (error: any) {
 				// Prompt user for a new refresh_token if invalidated
@@ -493,11 +579,28 @@ export function createOpenIDAuthRouter(providerName: string): Router {
 
 			const { accessToken, refreshToken, expires } = authResponse;
 
+			try {
+				const claims = verifyJWT(accessToken, getSecret()) as any;
+
+				if (claims?.enforce_tfa === true) {
+					const url = new Url(env.PUBLIC_URL).addPath('admin', 'tfa-setup');
+
+					if (redirect) {
+						url.setQuery('redirect', redirect);
+						url.setQuery('provider', providerName);
+					}
+
+					redirect = url.toString();
+				}
+			} catch (e) {
+				logger.warn(e, `[OpenID] Unexpected error during OpenID login`);
+			}
+
 			if (redirect) {
 				if (authMode === 'session') {
-					res.cookie(env['SESSION_COOKIE_NAME'] as string, accessToken, SESSION_COOKIE_OPTIONS);
+					res.cookie(env.SESSION_COOKIE_NAME, accessToken, SESSION_COOKIE_OPTIONS);
 				} else {
-					res.cookie(env['REFRESH_TOKEN_COOKIE_NAME'] as string, refreshToken, REFRESH_COOKIE_OPTIONS);
+					res.cookie(env.REFRESH_TOKEN_COOKIE_NAME, refreshToken, REFRESH_COOKIE_OPTIONS);
 				}
 
 				return res.redirect(redirect);

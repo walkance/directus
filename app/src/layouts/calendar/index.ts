@@ -1,15 +1,6 @@
-import api from '@/api';
-import { useLayoutClickHandler } from '@/composables/use-layout-click-handler';
-import { useServerStore } from '@/stores/server';
-import { formatItemsCountRelative } from '@/utils/format-items-count';
-import { getFullcalendarLocale } from '@/utils/get-fullcalendar-locale';
-import { renderDisplayStringTemplate } from '@/utils/render-string-template';
-import { saveAsCSV } from '@/utils/save-as-csv';
-import { syncRefProperty } from '@/utils/sync-ref-property';
-import { unexpectedError } from '@/utils/unexpected-error';
 import { useCollection, useItems, useSync } from '@directus/composables';
+import { isPublishedVersionKey } from '@directus/constants';
 import { defineLayout } from '@directus/extensions';
-import { useAppStore } from '@directus/stores';
 import { Field, Item } from '@directus/types';
 import { getEndpoint, getFieldsFromTemplate, mergeFilters } from '@directus/utils';
 import { Calendar, CssDimValue, EventInput, CalendarOptions as FullCalendarOptions } from '@fullcalendar/core';
@@ -18,6 +9,7 @@ import dayGridPlugin from '@fullcalendar/daygrid';
 import interactionPlugin from '@fullcalendar/interaction';
 import listPlugin from '@fullcalendar/list';
 import timeGridPlugin from '@fullcalendar/timegrid';
+import Color from 'color';
 import { format, formatISO, isValid, parse } from 'date-fns';
 import { computed, ref, toRefs, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
@@ -25,6 +17,18 @@ import CalendarActions from './actions.vue';
 import CalendarLayout from './calendar.vue';
 import CalendarOptions from './options.vue';
 import { LayoutOptions } from './types';
+import { useAiToolsStore } from '@/ai/stores/use-ai-tools';
+import api from '@/api';
+import { useLayoutClickHandler } from '@/composables/use-layout-click-handler';
+import { useVersionQuery } from '@/composables/use-version-query';
+import { useServerStore } from '@/stores/server';
+import { adjustFieldsForDisplays } from '@/utils/adjust-fields-for-displays';
+import { formatItemsCountRelative } from '@/utils/format-items-count';
+import { getFullcalendarLocale } from '@/utils/get-fullcalendar-locale';
+import { renderDisplayStringTemplate } from '@/utils/render-string-template';
+import { saveAsCSV } from '@/utils/save-as-csv';
+import { syncRefProperty } from '@/utils/sync-ref-property';
+import { unexpectedError } from '@/utils/unexpected-error';
 
 export default defineLayout<LayoutOptions>({
 	id: 'calendar',
@@ -37,12 +41,18 @@ export default defineLayout<LayoutOptions>({
 		actions: CalendarActions,
 	},
 	setup(props, { emit }) {
+		const toolsStore = useAiToolsStore();
+		const { info } = useServerStore();
+
+		toolsStore.onSystemToolResult((tool, input) => {
+			if (tool === 'items' && input.collection === collection.value) {
+				refresh();
+			}
+		});
+
 		const { t, n, locale } = useI18n();
 
 		const calendar = ref<Calendar>();
-
-		const appStore = useAppStore();
-		const { info } = useServerStore();
 
 		const selection = useSync(props, 'selection', emit);
 		const layoutOptions = useSync(props, 'layoutOptions', emit);
@@ -51,12 +61,18 @@ export default defineLayout<LayoutOptions>({
 
 		const { primaryKeyField, fields: fieldsInCollection } = useCollection(collection);
 
-		const { onClick } = useLayoutClickHandler({ props, selection, primaryKeyField });
+		const versionKey = useVersionQuery();
+
+		const { onClick } = useLayoutClickHandler({ props, selection, primaryKeyField, versionKey });
 
 		const dateFields = computed(() =>
 			fieldsInCollection.value.filter((field: Field) => {
 				return ['timestamp', 'dateTime', 'date'].includes(field.type);
 			}),
+		);
+
+		const colorFields = computed(() =>
+			fieldsInCollection.value.filter((field: Field) => field.meta?.interface === 'select-color'),
 		);
 
 		const calendarFilter = computed(() => {
@@ -99,6 +115,12 @@ export default defineLayout<LayoutOptions>({
 			return fieldsInCollection.value.find((field: Field) => field.field === endDateField.value);
 		});
 
+		const colorField = syncRefProperty(layoutOptions, 'colorField', undefined);
+
+		const colorFieldInfo = computed(() => {
+			return colorFields.value.find((field: Field) => field.field === colorField.value);
+		});
+
 		const firstDay = syncRefProperty(layoutOptions, 'firstDay', undefined);
 
 		const queryFields = computed(() => {
@@ -108,7 +130,9 @@ export default defineLayout<LayoutOptions>({
 			if (template.value) fields.push(...getFieldsFromTemplate(template.value));
 			if (startDateField.value) fields.push(startDateField.value);
 			if (endDateField.value) fields.push(endDateField.value);
-			return fields;
+			if (colorFieldInfo.value) fields.push(colorFieldInfo.value.field);
+
+			return [...fields, ...adjustFieldsForDisplays(fields, collection.value!)];
 		});
 
 		const limit = computed(() => (info.queryLimit?.max && info.queryLimit.max !== -1 ? info.queryLimit.max : 1000));
@@ -132,7 +156,10 @@ export default defineLayout<LayoutOptions>({
 			filter: filterWithCalendarView,
 			search: search,
 			filterSystem,
+			version: versionKey,
 		});
+
+		const isVersion = computed(() => !!versionKey.value && !isPublishedVersionKey(versionKey.value));
 
 		const events = computed<EventInput>(
 			() => items.value.map((item: Item) => parseEvent(item)).filter((e: EventInput | null) => e) || [],
@@ -142,10 +169,10 @@ export default defineLayout<LayoutOptions>({
 			const displayEventTime = startDateFieldInfo.value?.type !== 'date';
 
 			const options: FullCalendarOptions = {
-				editable: true,
-				eventStartEditable: true,
-				eventResizableFromStart: true,
-				eventDurationEditable: true,
+				editable: !isVersion.value,
+				eventStartEditable: !isVersion.value,
+				eventResizableFromStart: !isVersion.value,
+				eventDurationEditable: !isVersion.value,
 				dayMaxEventRows: true,
 				height: (props.layoutProps.height ?? '100%') as CssDimValue,
 				firstDay: firstDay.value ?? 0,
@@ -174,7 +201,9 @@ export default defineLayout<LayoutOptions>({
 				eventClick(info) {
 					if (!collection.value) return;
 
-					const item = items.value.find((item) => item[primaryKeyField.value!.field] == info.event.id);
+					const item = isVersion.value
+						? items.value.find((item) => item.$meta?.version_id == info.event.id)
+						: items.value.find((item) => item[primaryKeyField.value!.field] == info.event.id);
 
 					if (item) {
 						onClick({ item, event: info.jsEvent });
@@ -183,6 +212,11 @@ export default defineLayout<LayoutOptions>({
 				},
 				async eventChange(info) {
 					if (!collection.value || !startDateField.value || !startDateFieldInfo.value) return;
+
+					if (isVersion.value) {
+						info.revert();
+						return;
+					}
 
 					const itemChanges: Partial<Item> = {
 						[startDateField.value]: adjustDateTimeType(info.event.startStr, startDateFieldInfo.value.type),
@@ -199,6 +233,7 @@ export default defineLayout<LayoutOptions>({
 						await api.patch(`${endpoint}/${info.event.id}`, itemChanges);
 					} catch (error) {
 						unexpectedError(error);
+						info.revert();
 					}
 				},
 			};
@@ -212,13 +247,6 @@ export default defineLayout<LayoutOptions>({
 
 			return options;
 		});
-
-		// Make sure to re-render the size of the calendar when the available space changes due to the
-		// sidebar being manipulated
-		watch(
-			() => appStore.sidebarOpen,
-			() => setTimeout(() => calendar.value?.updateSize(), 300),
-		);
 
 		watch(fullFullCalendarOptions, () => updateCalendar(), { deep: true, immediate: true });
 
@@ -252,6 +280,8 @@ export default defineLayout<LayoutOptions>({
 
 		const isFiltered = computed(() => !!props.filterUser || !!props.search);
 
+		const resize = () => calendar.value?.updateSize();
+
 		return {
 			items,
 			loading,
@@ -268,8 +298,10 @@ export default defineLayout<LayoutOptions>({
 			filterWithCalendarView,
 			template,
 			dateFields,
+			colorFields,
 			startDateField,
 			endDateField,
+			colorField,
 			firstDay,
 			showingCount,
 			createCalendar,
@@ -277,6 +309,7 @@ export default defineLayout<LayoutOptions>({
 			resetPresetAndRefresh,
 			refresh,
 			download,
+			resize,
 		};
 
 		async function resetPresetAndRefresh() {
@@ -286,8 +319,8 @@ export default defineLayout<LayoutOptions>({
 
 		function refresh() {
 			getItems();
-			getTotalCount();
-			getItemCount();
+			getTotalCount(true);
+			getItemCount(true);
 		}
 
 		function download() {
@@ -344,9 +377,10 @@ export default defineLayout<LayoutOptions>({
 			}
 
 			const primaryKey = item[primaryKeyField.value.field];
+			const eventId = isVersion.value ? item.$meta?.version_id : primaryKey;
 
 			return {
-				id: primaryKey,
+				id: eventId,
 				title:
 					renderDisplayStringTemplate(
 						collection.value!,
@@ -356,7 +390,8 @@ export default defineLayout<LayoutOptions>({
 				start: item[startDateField.value],
 				end: endDate,
 				allDay,
-				className: selection.value.includes(primaryKey) ? 'selected' : undefined,
+				...getEventStyling(item, colorFieldInfo.value?.field),
+				className: selection.value.includes(eventId) ? 'selected' : undefined,
 			};
 		}
 
@@ -378,3 +413,42 @@ export default defineLayout<LayoutOptions>({
 		}
 	},
 });
+
+const textColorCache = new Map<string, string | null>();
+
+function getContrastTextColor(color: string): string | null {
+	if (textColorCache.has(color)) return textColorCache.get(color)!;
+
+	let textColor: string | null = null;
+
+	try {
+		const parsed = Color(color);
+		const alpha = parsed.alpha();
+		const onLight = Color('#ffffff').mix(parsed.alpha(1), alpha).isDark();
+		const onDark = Color('#000000').mix(parsed.alpha(1), alpha).isDark();
+
+		// Translucent colors whose contrast depends on the page background fall back to the theme foreground
+		if (onLight === onDark) textColor = onLight ? '#ffffff' : '#000000';
+		else textColor = 'var(--theme--foreground)';
+	} catch {
+		// unparseable color
+	}
+
+	textColorCache.set(color, textColor);
+	return textColor;
+}
+
+export function getEventStyling(
+	item: Record<string, any>,
+	colorField?: string | null,
+): { color?: string; textColor?: string; display?: 'block' } {
+	const color = colorField ? item[colorField] : undefined;
+
+	if (typeof color !== 'string' || !color) return {};
+
+	const textColor = getContrastTextColor(color);
+
+	if (!textColor) return {};
+
+	return { color, textColor, display: 'block' };
+}

@@ -3,7 +3,7 @@ import type { Policy } from './policies.js';
 export type Role = {
 	id: string;
 	name: string;
-	description: string;
+	description: string | null;
 	icon: string;
 	users: string[];
 	parent: string | null;
@@ -11,11 +11,12 @@ export type Role = {
 
 export type Avatar = {
 	id: string;
+	modified_on?: Date;
 };
 
 export type User = {
 	id: string;
-	status: 'draft' | 'invited' | 'unverified' | 'active' | 'suspended' | 'archived';
+	status: 'draft' | 'invited' | 'unverified' | 'active' | 'suspended' | 'archived' | 'inactive-license';
 	first_name: string | null;
 	last_name: string | null;
 	email: string | null;
@@ -35,6 +36,7 @@ export type User = {
 	role: Role | null;
 	policies: Policy[];
 	language: string | null;
+	text_direction: 'ltr' | 'rtl' | 'auto';
 	avatar: Avatar | null;
 	title: string | null;
 	description: string | null;
@@ -50,3 +52,12 @@ export type RegisterUserInput = {
 	first_name?: User['first_name'];
 	last_name?: User['last_name'];
 };
+
+export enum UserIntegrityCheckFlag {
+	None = 0,
+	/** Check if the number of remaining admin users is greater than 0 */
+	RemainingAdmins = 1 << 0,
+	/** Check if the number of users is within the limits */
+	UserLimits = 1 << 1,
+	All = ~(~0 << 2),
+}

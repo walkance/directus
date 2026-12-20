@@ -1,8 +1,8 @@
 {
 	"name": "@directus/sdk",
-	"version": "19.0.1",
+	"version": "27.2.0",
 	"description": "Directus JavaScript SDK",
-	"homepage": "https://directus.io",
+	"homepage": "https://directus.com",
 	"repository": {
 		"type": "git",
 		"url": "https://github.com/directus/directus.git",
@@ -23,17 +23,19 @@
 		"dist"
 	],
 	"scripts": {
-		"build": "NODE_ENV=production tsup",
-		"dev": "NODE_ENV=development tsup",
-		"test": "vitest --typecheck --watch=false"
+		"build": "NODE_ENV=production tsdown",
+		"dev": "NODE_ENV=development tsdown",
+		"test": "vitest run --typecheck",
+		"test:coverage": "vitest run --coverage --typecheck"
 	},
 	"devDependencies": {
 		"@directus/system-data": "workspace:*",
-		"@directus/tsconfig": "3.0.0",
-		"esbuild-plugin-replace": "1.4.0",
-		"tsup": "8.3.5",
-		"typescript": "5.7.3",
-		"vitest": "2.1.8"
+		"@directus/tsconfig": "catalog:",
+		"@types/node": "catalog:",
+		"@vitest/coverage-v8": "catalog:",
+		"tsdown": "catalog:",
+		"typescript": "catalog:",
+		"vitest": "catalog:"
 	},
 	"engines": {
 		"node": ">=22"

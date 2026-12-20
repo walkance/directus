@@ -1,8 +1,8 @@
 import { useEnv } from '@directus/env';
-import { toBoolean } from '@directus/utils';
 import { getCache } from '../cache.js';
-import { scheduleSynchronizedJob } from '../utils/schedule.js';
+import { getEntitlementManager } from '../license/index.js';
 import { track } from '../telemetry/index.js';
+import { scheduleSynchronizedJob } from '../utils/schedule.js';
 
 /**
  * Exported to be able to test the anonymous callback function
@@ -18,9 +18,11 @@ export const jobCallback = () => {
  * @returns Whether or not telemetry has been initialized
  */
 export default async function schedule(): Promise<boolean> {
-	const env = useEnv();
+	const { TELEMETRY } = useEnv();
 
-	if (toBoolean(env['TELEMETRY']) === false) return false;
+	if (!getEntitlementManager().isEntitled('telemetry_required') && !TELEMETRY) {
+		return false;
+	}
 
 	scheduleSynchronizedJob('telemetry', '0 */6 * * *', jobCallback);
 

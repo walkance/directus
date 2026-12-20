@@ -8,11 +8,24 @@ import { useEnv } from '@directus/env';
 import { ForbiddenError, InvalidPayloadError } from '@directus/errors';
 import type { Column, SchemaInspector } from '@directus/schema';
 import { createInspector } from '@directus/schema';
-import type { Accountability, Field, FieldMeta, RawField, SchemaOverview, Type } from '@directus/types';
-import { addFieldFlag, toArray } from '@directus/utils';
+import { isSystemField } from '@directus/system-data';
+import type {
+	AbstractServiceOptions,
+	Accountability,
+	ActionEventParams,
+	Field,
+	FieldMeta,
+	FieldMutationOptions,
+	MutationOptions,
+	RawField,
+	SchemaOverview,
+	Type,
+} from '@directus/types';
+import { addFieldFlag, getRelations, toArray } from '@directus/utils';
 import type Keyv from 'keyv';
 import type { Knex } from 'knex';
 import { isEqual, isNil, merge } from 'lodash-es';
+import { z } from 'zod';
 import { clearSystemCache, getCache, getCacheValue, setCacheValue } from '../cache.js';
 import { ALIAS_TYPES, ALLOWED_DB_DEFAULT_FUNCTIONS } from '../constants.js';
 import { translateDatabaseError } from '../database/errors/translate.js';
@@ -23,7 +36,6 @@ import emitter from '../emitter.js';
 import { fetchPermissions } from '../permissions/lib/fetch-permissions.js';
 import { fetchPolicies } from '../permissions/lib/fetch-policies.js';
 import { validateAccess } from '../permissions/modules/validate-access/validate-access.js';
-import type { AbstractServiceOptions, ActionEventParams, MutationOptions } from '../types/index.js';
 import getDefaultValue from '../utils/get-default-value.js';
 import { getSystemFieldRowsWithAuthProviders } from '../utils/get-field-system-rows.js';
 import getLocalType from '../utils/get-local-type.js';
@@ -31,12 +43,27 @@ import { getSchema } from '../utils/get-schema.js';
 import { sanitizeColumn } from '../utils/sanitize-schema.js';
 import { shouldClearCache } from '../utils/should-clear-cache.js';
 import { transaction } from '../utils/transaction.js';
+import { buildCollectionAndFieldRelations } from './fields/build-collection-and-field-relations.js';
+import { getCollectionMetaUpdates } from './fields/get-collection-meta-updates.js';
+import { getCollectionRelationList } from './fields/get-collection-relation-list.js';
 import { ItemsService } from './items.js';
 import { PayloadService } from './payload.js';
 import { RelationsService } from './relations.js';
 
 const systemFieldRows = getSystemFieldRowsWithAuthProviders();
-const env = useEnv();
+const { CACHE_SCHEMA } = useEnv();
+
+export const systemFieldUpdateSchema = z
+	.object({
+		collection: z.string().optional(),
+		field: z.string().optional(),
+		schema: z
+			.object({
+				is_indexed: z.boolean().optional(),
+			})
+			.strict(),
+	})
+	.strict();
 
 export class FieldsService {
 	knex: Knex;
@@ -69,19 +96,17 @@ export class FieldsService {
 	async columnInfo(collection?: string): Promise<Column[]>;
 	async columnInfo(collection: string, field: string): Promise<Column>;
 	async columnInfo(collection?: string, field?: string): Promise<Column | Column[]> {
-		const schemaCacheIsEnabled = Boolean(env['CACHE_SCHEMA']);
-
 		let columnInfo: Column[] | null = null;
 
-		if (schemaCacheIsEnabled) {
+		if (CACHE_SCHEMA) {
 			columnInfo = await getCacheValue(this.schemaCache, 'columnInfo');
 		}
 
 		if (!columnInfo) {
 			columnInfo = await this.schemaInspector.columnInfo();
 
-			if (schemaCacheIsEnabled) {
-				setCacheValue(this.schemaCache, 'columnInfo', columnInfo);
+			if (CACHE_SCHEMA) {
+				await setCacheValue(this.schemaCache, 'columnInfo', columnInfo);
 			}
 		}
 
@@ -113,20 +138,21 @@ export class FieldsService {
 			);
 		}
 
-		const nonAuthorizedItemsService = new ItemsService('directus_fields', {
+		const nonAuthorizedItemsService = new ItemsService<FieldMeta, 'directus_fields'>('directus_fields', {
 			knex: this.knex,
 			schema: this.schema,
 		});
 
 		if (collection) {
-			fields = (await nonAuthorizedItemsService.readByQuery({
+			fields = await nonAuthorizedItemsService.readByQuery({
 				filter: { collection: { _eq: collection } },
 				limit: -1,
-			})) as FieldMeta[];
+			});
 
 			fields.push(...systemFieldRows.filter((fieldMeta) => fieldMeta.collection === collection));
 		} else {
-			fields = (await nonAuthorizedItemsService.readByQuery({ limit: -1 })) as FieldMeta[];
+			fields = await nonAuthorizedItemsService.readByQuery({ limit: -1 });
+
 			fields.push(...systemFieldRows);
 		}
 
@@ -196,7 +222,7 @@ export class FieldsService {
 
 		const knownCollections = Object.keys(this.schema.collections);
 
-		const result = [...columnsWithSystem, ...aliasFieldsAsField].filter((field) =>
+		let result = [...columnsWithSystem, ...aliasFieldsAsField].filter((field) =>
 			knownCollections.includes(field.collection),
 		);
 
@@ -211,12 +237,12 @@ export class FieldsService {
 							policies,
 							collections: [collection],
 							accountability: this.accountability,
-					  }
+						}
 					: {
 							action: 'read',
 							policies,
 							accountability: this.accountability,
-					  },
+						},
 				{ knex: this.knex, schema: this.schema },
 			);
 
@@ -236,7 +262,7 @@ export class FieldsService {
 				throw new ForbiddenError();
 			}
 
-			return result.filter((field) => {
+			result = result.filter((field) => {
 				if (field.collection in allowedFieldsInCollection === false) return false;
 				const allowedFields = allowedFieldsInCollection[field.collection]!;
 				if (allowedFields.has('*')) return true;
@@ -246,12 +272,6 @@ export class FieldsService {
 
 		// Update specific database type overrides
 		for (const field of result) {
-			if (field.meta?.special?.includes('cast-timestamp')) {
-				field.type = 'timestamp';
-			} else if (field.meta?.special?.includes('cast-datetime')) {
-				field.type = 'dateTime';
-			}
-
 			field.type = this.helpers.schema.processFieldType(field);
 		}
 
@@ -320,7 +340,7 @@ export class FieldsService {
 			? {
 					...column,
 					default_value: getDefaultValue(column, fieldInfo),
-			  }
+				}
 			: null;
 
 		const data = {
@@ -338,7 +358,7 @@ export class FieldsService {
 		collection: string,
 		field: Partial<Field> & { field: string; type: Type | null },
 		table?: Knex.CreateTableBuilder, // allows collection creation to
-		opts?: MutationOptions,
+		opts?: FieldMutationOptions,
 	): Promise<void> {
 		if (this.accountability && this.accountability.admin !== true) {
 			throw new ForbiddenError();
@@ -368,6 +388,9 @@ export class FieldsService {
 				addFieldFlag(field, flagToAdd);
 			}
 
+			let hookAdjustedField = field;
+			const attemptConcurrentIndex = Boolean(opts?.attemptConcurrentIndex);
+
 			await transaction(this.knex, async (trx) => {
 				const itemsService = new ItemsService('directus_fields', {
 					knex: trx,
@@ -375,7 +398,7 @@ export class FieldsService {
 					schema: this.schema,
 				});
 
-				const hookAdjustedField =
+				hookAdjustedField =
 					opts?.emitEvents !== false
 						? await emitter.emitFilter(
 								`fields.create`,
@@ -388,15 +411,19 @@ export class FieldsService {
 									schema: this.schema,
 									accountability: this.accountability,
 								},
-						  )
+							)
 						: field;
 
 				if (hookAdjustedField.type && ALIAS_TYPES.includes(hookAdjustedField.type) === false) {
 					if (table) {
-						this.addColumnToTable(table, collection, hookAdjustedField as Field);
+						this.addColumnToTable(table, collection, hookAdjustedField as Field, {
+							attemptConcurrentIndex,
+						});
 					} else {
 						await trx.schema.alterTable(collection, (table) => {
-							this.addColumnToTable(table, collection, hookAdjustedField as Field);
+							this.addColumnToTable(table, collection, hookAdjustedField as Field, {
+								attemptConcurrentIndex,
+							});
 						});
 					}
 				}
@@ -440,6 +467,13 @@ export class FieldsService {
 					nestedActionEvents.push(actionEvent);
 				}
 			});
+
+			// concurrent index creation cannot be done inside the transaction
+			if (attemptConcurrentIndex && hookAdjustedField.type && ALIAS_TYPES.includes(hookAdjustedField.type) === false) {
+				await this.addColumnIndex(collection, hookAdjustedField as Field, {
+					attemptConcurrentIndex,
+				});
+			}
 		} finally {
 			if (runPostColumnChange) {
 				await this.helpers.schema.postColumnChange();
@@ -454,7 +488,7 @@ export class FieldsService {
 			}
 
 			if (opts?.emitEvents !== false && nestedActionEvents.length > 0) {
-				const updatedSchema = await getSchema();
+				const updatedSchema = await getSchema({ database: this.knex });
 
 				for (const nestedActionEvent of nestedActionEvents) {
 					nestedActionEvent.context.schema = updatedSchema;
@@ -464,7 +498,7 @@ export class FieldsService {
 		}
 	}
 
-	async updateField(collection: string, field: RawField, opts?: MutationOptions): Promise<string> {
+	async updateField(collection: string, field: RawField, opts?: FieldMutationOptions): Promise<string> {
 		if (this.accountability && this.accountability.admin !== true) {
 			throw new ForbiddenError();
 		}
@@ -493,7 +527,7 @@ export class FieldsService {
 								schema: this.schema,
 								accountability: this.accountability,
 							},
-					  )
+						)
 					: field;
 
 			const record = field.meta
@@ -518,25 +552,40 @@ export class FieldsService {
 					}
 				}
 
-				// Sanitize column only when applying snapshot diff as opts is only passed from /utils/apply-diff.ts
+				// Sanitize column only when applying snapshot diff as opts is only passed from /utils/schema/apply-diff.ts
 				const columnToCompare =
 					opts?.bypassLimits && opts.autoPurgeSystemCache === false ? sanitizeColumn(existingColumn) : existingColumn;
 
 				if (!isEqual(columnToCompare, hookAdjustedField.schema)) {
 					try {
+						const attemptConcurrentIndex = Boolean(opts?.attemptConcurrentIndex);
+
 						await transaction(this.knex, async (trx) => {
-							await trx.schema.alterTable(collection, async (table) => {
+							await trx.schema.alterTable(collection, (table) => {
 								if (!hookAdjustedField.schema) return;
-								this.addColumnToTable(table, collection, field, existingColumn);
+
+								this.addColumnToTable(table, collection, field, {
+									existing: existingColumn,
+									attemptConcurrentIndex,
+								});
 							});
 						});
+
+						// concurrent index creation cannot be done inside the transaction
+						if (attemptConcurrentIndex) {
+							await this.addColumnIndex(collection, field, {
+								existing: existingColumn,
+								attemptConcurrentIndex,
+							});
+						}
 					} catch (err: any) {
-						throw await translateDatabaseError(err);
+						throw await translateDatabaseError(err, field);
 					}
 				}
 			}
 
-			if (hookAdjustedField.meta) {
+			// Only create/update a database record if this is not a system field
+			if (hookAdjustedField.meta && !isSystemField(collection, hookAdjustedField.field)) {
 				if (record) {
 					await this.itemsService.updateOne(
 						record.id,
@@ -594,7 +643,7 @@ export class FieldsService {
 			}
 
 			if (opts?.emitEvents !== false && nestedActionEvents.length > 0) {
-				const updatedSchema = await getSchema();
+				const updatedSchema = await getSchema({ database: this.knex });
 
 				for (const nestedActionEvent of nestedActionEvents) {
 					nestedActionEvent.context.schema = updatedSchema;
@@ -604,11 +653,12 @@ export class FieldsService {
 		}
 	}
 
-	async updateFields(collection: string, fields: RawField[], opts?: MutationOptions): Promise<string[]> {
+	async updateFields(collection: string, fields: RawField[], opts?: FieldMutationOptions): Promise<string[]> {
 		const nestedActionEvents: ActionEventParams[] = [];
 
 		try {
 			const fieldNames = [];
+			const attemptConcurrentIndex = Boolean(opts?.attemptConcurrentIndex);
 
 			for (const field of fields) {
 				fieldNames.push(
@@ -616,6 +666,7 @@ export class FieldsService {
 						autoPurgeCache: false,
 						autoPurgeSystemCache: false,
 						bypassEmitAction: (params) => nestedActionEvents.push(params),
+						attemptConcurrentIndex,
 					}),
 				);
 			}
@@ -631,7 +682,7 @@ export class FieldsService {
 			}
 
 			if (opts?.emitEvents !== false && nestedActionEvents.length > 0) {
-				const updatedSchema = await getSchema();
+				const updatedSchema = await getSchema({ database: this.knex });
 
 				for (const nestedActionEvent of nestedActionEvents) {
 					nestedActionEvent.context.schema = updatedSchema;
@@ -666,12 +717,7 @@ export class FieldsService {
 			}
 
 			await transaction(this.knex, async (trx) => {
-				const relations = this.schema.relations.filter((relation) => {
-					return (
-						(relation.collection === collection && relation.field === field) ||
-						(relation.related_collection === collection && relation.meta?.one_field === field)
-					);
-				});
+				const relations = getRelations(this.schema.relations, collection, field);
 
 				const relationsService = new RelationsService({
 					knex: trx,
@@ -730,24 +776,36 @@ export class FieldsService {
 					});
 				}
 
-				const collectionMeta = await trx
-					.select('archive_field', 'sort_field')
+				const { collectionRelationTree, fieldToCollectionList } = await buildCollectionAndFieldRelations(
+					this.schema.relations,
+				);
+
+				const collectionRelationList = getCollectionRelationList(collection, collectionRelationTree);
+
+				const collectionMetaQuery = trx
+					.queryBuilder()
+					.select('collection', 'archive_field', 'sort_field', 'item_duplication_fields')
 					.from('directus_collections')
-					.where({ collection })
-					.first();
+					.where({ collection });
 
-				const collectionMetaUpdates: Record<string, null> = {};
-
-				if (collectionMeta?.archive_field === field) {
-					collectionMetaUpdates['archive_field'] = null;
+				if (collectionRelationList.size !== 0) {
+					collectionMetaQuery.orWhere(function () {
+						this.whereIn('collection', Array.from(collectionRelationList)).whereNotNull('item_duplication_fields');
+					});
 				}
 
-				if (collectionMeta?.sort_field === field) {
-					collectionMetaUpdates['sort_field'] = null;
-				}
+				const collectionMetas = await collectionMetaQuery;
 
-				if (Object.keys(collectionMetaUpdates).length > 0) {
-					await trx('directus_collections').update(collectionMetaUpdates).where({ collection });
+				const collectionMetaUpdates = getCollectionMetaUpdates(
+					collection,
+					field,
+					collectionMetas,
+					this.schema.collections,
+					fieldToCollectionList,
+				);
+
+				for (const meta of collectionMetaUpdates) {
+					await trx('directus_collections').update(meta.updates).where({ collection: meta.collection });
 				}
 
 				// Cleanup directus_fields
@@ -779,6 +837,25 @@ export class FieldsService {
 					},
 					{ emitEvents: false },
 				);
+
+				// cleanup permissions for deleted field
+				const permissionRows: { id: number; collection: string; fields: string }[] = await trx
+					.select('id', 'collection', 'fields')
+					.from('directus_permissions')
+					.whereRaw('?? = ? AND ?? LIKE ?', ['collection', collection, 'fields', '%' + field + '%']);
+
+				if (permissionRows.length > 0) {
+					for (const permissionRow of permissionRows) {
+						const newFields = permissionRow['fields']
+							.split(',')
+							.filter((v) => v !== field)
+							.join(',');
+
+						await trx('directus_permissions')
+							.update('fields', newFields.length > 0 ? newFields : null)
+							.where('id', '=', permissionRow['id']);
+					}
+				}
 			});
 
 			const actionEvent = {
@@ -813,7 +890,7 @@ export class FieldsService {
 			}
 
 			if (opts?.emitEvents !== false && nestedActionEvents.length > 0) {
-				const updatedSchema = await getSchema();
+				const updatedSchema = await getSchema({ database: this.knex });
 
 				for (const nestedActionEvent of nestedActionEvents) {
 					nestedActionEvent.context.schema = updatedSchema;
@@ -827,12 +904,14 @@ export class FieldsService {
 		table: Knex.CreateTableBuilder,
 		collection: string,
 		field: RawField | Field,
-		existing: Column | null = null,
+		options?: { attemptConcurrentIndex?: boolean; existing?: Column | null },
 	): void {
 		let column: Knex.ColumnBuilder;
 
 		// Don't attempt to add a DB column for alias / corrupt fields
 		if (field.type === 'alias' || field.type === 'unknown') return;
+
+		const existing = options?.existing ?? null;
 
 		if (field.schema?.has_auto_increment) {
 			if (field.type === 'bigInteger') {
@@ -841,14 +920,24 @@ export class FieldsService {
 				column = table.increments(field.field);
 			}
 		} else if (field.type === 'string') {
-			column = table.string(field.field, field.schema?.max_length ?? undefined);
+			// Use !== undefined so an explicit null (meaning MAX / unbounded) is not swallowed by ??.
+			const maxLength =
+				field.schema?.max_length !== undefined ? field.schema.max_length : (existing?.max_length ?? undefined);
+
+			// On MSSQL, null max_length means nvarchar(MAX). Knex's table.text() is the correct way
+			// to emit that; table.string(col, null) falls back to nvarchar(255).
+			if (maxLength === null && this.helpers.schema.isOneOfClients(['mssql'])) {
+				column = table.text(field.field);
+			} else {
+				column = table.string(field.field, maxLength ?? undefined);
+			}
 		} else if (['float', 'decimal'].includes(field.type)) {
 			const type = field.type as 'float' | 'decimal';
 
 			column = table[type](
 				field.field,
-				field.schema?.numeric_precision ?? DEFAULT_NUMERIC_PRECISION,
-				field.schema?.numeric_scale ?? DEFAULT_NUMERIC_SCALE,
+				field.schema?.numeric_precision ?? existing?.numeric_precision ?? DEFAULT_NUMERIC_PRECISION,
+				field.schema?.numeric_scale ?? existing?.numeric_scale ?? DEFAULT_NUMERIC_SCALE,
 			);
 		} else if (field.type === 'csv') {
 			column = table.text(field.field);
@@ -907,28 +996,56 @@ export class FieldsService {
 		} else if (!existing?.is_primary_key) {
 			// primary key will already have unique/index constraints
 			if (field.schema?.is_unique === true) {
-				if (!existing || existing.is_unique === false) {
+				if ((!existing || existing.is_unique === false) && !options?.attemptConcurrentIndex) {
 					column.unique({ indexName: this.helpers.schema.generateIndexName('unique', collection, field.field) });
 				}
-			} else if (field.schema?.is_unique === false) {
-				if (existing?.is_unique === true) {
-					table.dropUnique([field.field], this.helpers.schema.generateIndexName('unique', collection, field.field));
-				}
+			} else if (field.schema?.is_unique === false && existing?.is_unique === true) {
+				table.dropUnique([field.field], this.helpers.schema.generateIndexName('unique', collection, field.field));
 			}
 
 			if (field.schema?.is_indexed === true) {
-				if (!existing || existing.is_indexed === false) {
+				if ((!existing || existing.is_indexed === false) && !options?.attemptConcurrentIndex) {
 					column.index(this.helpers.schema.generateIndexName('index', collection, field.field));
 				}
-			} else if (field.schema?.is_indexed === false) {
-				if (existing?.is_indexed === true) {
-					table.dropIndex([field.field], this.helpers.schema.generateIndexName('index', collection, field.field));
-				}
+			} else if (field.schema?.is_indexed === false && existing?.is_indexed === true) {
+				table.dropIndex([field.field], this.helpers.schema.generateIndexName('index', collection, field.field));
 			}
 		}
 
 		if (existing) {
 			column.alter();
+		}
+	}
+
+	public async addColumnIndex(
+		collection: string,
+		field: Field | RawField,
+		options?: { attemptConcurrentIndex?: boolean; knex?: Knex; existing?: Column | null },
+	): Promise<void> {
+		const attemptConcurrentIndex = Boolean(options?.attemptConcurrentIndex);
+		const knex = options?.knex ?? this.knex;
+		const existing = options?.existing ?? null;
+
+		// Don't attempt to index a DB column for alias / corrupt fields
+		if (field.type === 'alias' || field.type === 'unknown') return;
+
+		// primary key will already have unique/index constraints
+		if (field.schema?.is_primary_key || existing?.is_primary_key) return;
+
+		const helpers = getHelpers(knex);
+
+		if (field.schema?.is_unique === true && (!existing || existing.is_unique == false)) {
+			await helpers.schema.createIndex(collection, field.field, {
+				unique: true,
+				attemptConcurrentIndex,
+			});
+		}
+
+		if (field.schema?.is_indexed === true && (!existing || existing.is_indexed === false)) {
+			await helpers.schema.createIndex(collection, field.field, {
+				unique: false,
+				attemptConcurrentIndex,
+			});
 		}
 	}
 }

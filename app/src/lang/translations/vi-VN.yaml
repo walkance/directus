@@ -20,6 +20,9 @@
 #'SIMD', 'ArrayBuffer', 'DataView', 'JSON', 'Promise', 'Generator', 'GeneratorFunction', 'Reflect',
 #'Proxy', 'Intl'
 about: Về chúng tôi
+continue: Tiếp tục
+first_name: Tên
+last_name: Họ
 identifier: Định danh
 avatar: Ảnh đại diện
 application: Ứng dụng
@@ -124,7 +127,6 @@ create_policy: Tạo chính sách
 create_user: Tạo Người dùng
 message: Tin nhắn
 delete_panel: Xóa bảng
-create_webhook: Tạo Webhook
 create_custom_translation: Bản dịch tùy chỉnh mới
 edit_custom_translation: Sửa bản dịch tùy chỉnh
 no_custom_translations: Không có bản dịch tùy chỉnh
@@ -145,8 +147,7 @@ delete_folder: Xóa thư mục
 prefix: Tiền tố
 suffix: Hậu tố
 version: Phiên bản
-promote_version_disabled: Không có thay đổi
-promote_version_changes: Thay đổi
+switch_version_copy: .
 reset_bookmark: Đặt lại Dấu trang
 update_bookmark: Cập nhật Dấu trang
 delete_bookmark: Xoá dấu trang
@@ -222,6 +223,9 @@ item_permissions: Quyền truy cập Bảng ghi
 field_permissions: Quyền truy cập Trường
 field_validation: Xác Thực Trường
 field_presets: Các Mẫu Trường Tạo Sẵn
+permissions_for_policy: 'Các mục mà người dùng với Chính sách {policy} có thể {action}'
+fields_for_role: 'Các trường dữ liệu mà Vai trò {role} có thể {action}.'
+fields_for_policy: 'Các trường dữ liệu mà Chính sách {policy} có thể {action}.'
 changes_made: Các thay đổi trong phiên bản này hiển thị bên dưới.
 top: Trên cùng
 bottom: Dưới cùng
@@ -256,7 +260,6 @@ field_in_collection: '{field} ({collection})'
 reset_page_preferences: Đặt Lại Tùy Chọn cho Trang
 hidden_field: Trường Ẩn
 hidden_on_detail: Không hiển thị trong trang chi tiết
-disabled_editing_value: Cấm sửa đổi dữ liệu
 key: Khóa
 alias: Bí danh
 boolean: Boolean
@@ -357,6 +360,7 @@ confirm_revert_body: Bản ghi sẽ được cập nhật về mốc thời gian
 display: Hiển thị
 settings_update_success: Cài đặt đã được cập nhật
 title: Tiêu đề
+subtitle: Tiêu đề phụ
 revision_delta_created: Đã tạo
 revision_delta_updated: 'Cập nhật 1 Trường | Cập nhật {count} Trường'
 revision_delta_deleted: Đã xóa
@@ -380,6 +384,7 @@ related_collection: Danh mục liên quan
 related_collections: Những Danh mục liên quan
 translations_collection: Dịch thuật
 languages_collection: Ngôn ngữ
+translations_preview_collections: Danh mục
 import_data_input_placeholder: CSV hoặc JSON...
 import_data_button: Bắt đầu nhập
 import_data_indeterminate: Đang nhập dữ liệu...
@@ -411,6 +416,7 @@ functions:
   hour: Giờ
   minute: Phút
   second: Giây
+  json: JSON
 date-fns_date_short: 'MMM d, ''bạn'''
 minutes: Phút
 hours: Giờ
@@ -509,7 +515,6 @@ file_count: 'Không Có Tập Tin | Có Một Tập Tin | {count} Tập Tin'
 no_files_copy: Không có tập tin nào ở đây.
 user_count: 'Không Có Người Dùng | Có Một Người Dùng | {count} Người Dùng'
 no_users_copy: Chưa có user nào thuộc quyền này.
-no_webhooks_copy: Chưa có webhook nào. Hãy tạo mới bằng nút dưới đây.
 no_notifications: Không có thông báo
 no_notifications_copy: Chưa có thông báo mới!
 activity_log: Nhật ký hoạt động
@@ -520,7 +525,6 @@ no_collections: Chưa có Bảng nào
 create_collection: Tạo Danh mục mới
 no_collections_copy_admin: Bạn chưa có Bộ sưu tập nào. Bấm nút bên dưới để bắt đầu.
 no_collections_copy: Bạn chưa có Bộ sưu tập nào. Vui lòng liên hệ với quản trị viên hệ thống.
-relationship_not_setup: Cấu trúc dữ liệu chưa được cài đặt chính xác
 select_a_collection: Chọn Bảng
 select_a_field: Chọn một trường
 active: Kích hoạt
@@ -534,7 +538,6 @@ activity: Hoạt động
 action: Hành động
 ip_address: Địa chỉ IP
 user_agent: Tài khoản người dùng
-webhooks: Webhooks
 min_value: Giá trị nhỏ nhất
 max_value: Giá trị lớn nhất
 automatic: Tự động
@@ -602,7 +605,6 @@ errors:
   VALUE_OUT_OF_RANGE: Giá trị ngoài khoảng cho phép
   VALUE_TOO_LONG: Dữ liệu quá dài
 security: Bảo mật
-value_hashed: Dữ Liệu Mã Hóa An Toàn
 bookmark_name: Tên Dấu trang...
 create_bookmark: Tạo Dấu trang
 edit_bookmark: Chỉnh sửa Dấu trang
@@ -612,7 +614,6 @@ unexpected_error: Lỗi Bất Thường
 copy_details: Sao chép Chi tiết
 no_app_access: Không Có Quyền Truy Cập Chương Trình
 no_app_access_copy: Người dùng này không có quyền truy cập chương trình quản trị.
-password_reset_sent: Nếu email tồn tại, hệ thống sẽ gửi liên kết đến email của bạn để tạo lại mật khẩu.
 password_reset_successful: Mật khẩu được đặt lại thành công
 back: Trở lại
 filter: Bộ lọc
@@ -682,6 +683,7 @@ operators:
   nbetween: Ngoài khoảng
   empty: Bị rỗng
   nempty: Không rỗng
+  json: JSON
 loading: Đang tải...
 drop_to_upload: Kéo vào để tải lên
 upload_file: Tải lên tập tin
@@ -732,7 +734,6 @@ bold: In đậm
 icon_on: Biểu tượng của trạng thái Bật
 icon_off: Biểu tượng của trạng thái Tắt
 label: Nhãn
-run_flow_confirm: Bạn có muốn thực thi luồng này không?
 run_flow_on_current_collection: Chạy luồng trên collection hiện tại
 run_flow: Chạy
 field_name_placeholder: Nhập tên trường...
@@ -741,6 +742,12 @@ flow_delete_confirm: Bạn có chắc chắn muốn xóa quy trình "{flow}" kh�
 flow_name: Tên
 flow_tracking_null: Không theo dõi bất cứ điều gì
 code: Mã nguồn
+deployment:
+  provider:
+    settings:
+      delete_confirm: Hành động này là vĩnh viễn và không thể hoàn tác.
+    run:
+      cancel_confirm: Hành động này là vĩnh viễn và không thể hoàn tác.
 dashboard: Bảng điều khiển
 panel: Bảng
 panel_options: Tùy chọn Bảng
@@ -780,6 +787,8 @@ wysiwyg_options:
   bullist: Danh sách dấu đầu dòng
   numlist: Danh Sách Đánh Số
   hr: Thước ngang
+  insertdatetime_date: Ngày tháng
+  insertdatetime_time: Thời gian
   link: Thêm/Sửa Liên kết
   unlink: Loại bỏ liên kết
   media: Thêm/Sửa Phương tiện
@@ -805,6 +814,8 @@ wysiwyg_options:
   table: Bảng
   source_code: Chỉnh sửa mã nguồn
   fullscreen: Toàn màn hình
+  ltr: Trái sang phải
+  rtl: Phải sang trái
 dropdown: Tuỳ chọn dạng thả xuống
 choices: Lựa chọn
 deselect: Bỏ chọn
@@ -821,7 +832,14 @@ no_options_available: Không có tùy chọn sẵn có
 settings_data_model: Mô Hình Dữ Liệu
 settings_roles: Vai trò người dùng
 settings_project: Cài đặt
-settings_webhooks: Webhooks
+licensing:
+  unlimited: Không giới hạn
+  addon_update: Cập nhật
+  resolve_continue: Tiếp tục
+  resolve_show_n_more: 'Hiển thị thêm {count}'
+  resolve_sso_admin_password: Mật khẩu
+  entitlements:
+    collections: Danh mục
 settings_presets: Đánh dấu
 settings_translations: Các Bản Dịch
 one_or_more_options_are_missing: Một hoặc nhiều tùy chọn còn thiếu
@@ -837,8 +855,6 @@ unsaved_changes: Những thay đổi chưa được lưu
 unsaved_changes_copy: Bạn có chắc chắn muốn rời khỏi trang này không?
 discard_changes: Hủy thay đổi
 keep_editing: Tiếp tục chỉnh sửa
-page_help_collections_collection: >-
-  ** Duyệt các mục ** - Liệt kê tất cả các mục trong {collection} mà bạn có quyền truy cập. Tùy chỉnh bố cục, bộ lọc và sắp xếp để điều chỉnh chế độ xem của bạn và thậm chí lưu dấu trang của các cấu hình khác nhau này để truy cập nhanh.
 add_new: Thêm mới
 create_new: Tạo Mới
 all: Tất cả
@@ -866,6 +882,7 @@ fields:
     collection: Danh mục
     icon: Biểu tượng
     note: Ghi chú
+    status: Trạng thái
     color: Màu sắc
     display_template: Mẫu hiển thị
     hidden: Ẩn
@@ -942,13 +959,6 @@ fields:
   directus_policies:
     name: Tên chính sách
     description: Mô tả
-  directus_webhooks:
-    name: Tên
-    method: Phương thức
-    status: Trạng thái
-    data: Dữ liệu
-    value: Giá trị
-    collections: Danh mục
 field_options:
   directus_settings:
     security_divider_title: Bảo mật
@@ -982,18 +992,25 @@ field_options:
     status_dropdown_active: Kích hoạt
     status_dropdown_suspended: Tạm ngưng
     status_dropdown_archived: Đã lưu trữ
-  directus_webhooks:
-    status_options_active: Kích hoạt
-    status_options_inactive: Không hoạt động
-    actions_create: Tạo
-    actions_update: Cập nhật
-    actions_login: Đăng nhập
-    headers:
-      value: Giá trị
 no_value: Không có giá trị
 comment: Bình luận
 live_preview:
   new_window: Mở trong Cửa Sổ Mới
+ai:
+  unknown: Không xác định
+  content: Nội dung
+  settings: Cài đặt
+  tool_approval:
+    disabled: Đã tắt
+  ask_user_submit: Gửi đi
+  ask_user_next: Tiếp theo
+ai_tools:
+  files: Tệp
+  folders: Thư mục
+  schema: Cấu trúc dữ liệu
+  collections: Danh mục
+mcp_prompts_collection_schema:
+  messages_role_user: Người dùng
 expired: Đã hết hạn
 share: Chia sẻ
 share_access_not_found_desc: Vui lòng liên hệ với người dùng được ủy quyền của dự án này để yêu cầu quyền truy cập.
@@ -1070,6 +1087,8 @@ interfaces:
     all: Tất cả
     any: Bất kỳ
     no_rules: Không có quy tắc nào được thiết lập
+  group-tabs:
+    fill_width: Rộng toàn bộ
   presentation-links:
     primary: Khóa chính
   select-multiple-checkbox:
@@ -1146,6 +1165,8 @@ interfaces:
     modes:
       auto: Tự động
       dropdown: Tuỳ chọn dạng thả xuống
+  input-rich-text-html:
+    extensions: Phần mở rộng
   input-block-editor:
     tools_options:
       nestedlist: Danh sách
@@ -1236,6 +1257,13 @@ triggers:
   webhook:
     method: Phương thức
 operations:
+  ai-image:
+    starting_points:
+      icon: Biểu tượng
+  ai-text:
+    files: Tệp
+    type_text: Đoạn văn bản
+    view_json: JSON
   json-web-token:
     token: Token
     options: Tuỳ chọn

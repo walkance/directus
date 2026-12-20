@@ -1,21 +1,21 @@
+import { useEnv } from '@directus/env';
+import { InvalidPayloadError, InvalidQueryError, MethodNotAllowedError } from '@directus/errors';
+import type { GraphQLParams } from '@directus/types';
 import { parseJSON } from '@directus/utils';
 import type { RequestHandler } from 'express';
 import type { DocumentNode } from 'graphql';
 import { getOperationAST, parse, Source } from 'graphql';
-import { InvalidPayloadError, InvalidQueryError, MethodNotAllowedError } from '@directus/errors';
 import { GraphQLValidationError } from '../services/graphql/errors/validation.js';
-import type { GraphQLParams } from '../types/index.js';
 import asyncHandler from '../utils/async-handler.js';
-import { useEnv } from '@directus/env';
 
 export const parseGraphQL: RequestHandler = asyncHandler(async (req, res, next) => {
 	if (req.method !== 'GET' && req.method !== 'POST') {
 		throw new MethodNotAllowedError({ allowed: ['GET', 'POST'], current: req.method });
 	}
 
-	let query: string | null = null;
-	let variables: Record<string, unknown> | null = null;
-	let operationName: string | null = null;
+	let query: string | null;
+	let variables: Record<string, unknown> | null;
+	let operationName: string | null;
 	let document: DocumentNode;
 
 	if (req.method === 'GET') {
@@ -43,10 +43,10 @@ export const parseGraphQL: RequestHandler = asyncHandler(async (req, res, next) 
 	}
 
 	try {
-		const env = useEnv();
+		const { GRAPHQL_QUERY_TOKEN_LIMIT } = useEnv();
 
 		document = parse(new Source(query), {
-			maxTokens: Number(env['GRAPHQL_QUERY_TOKEN_LIMIT']),
+			maxTokens: GRAPHQL_QUERY_TOKEN_LIMIT,
 		});
 	} catch (err: any) {
 		throw new GraphQLValidationError({
@@ -74,7 +74,8 @@ export const parseGraphQL: RequestHandler = asyncHandler(async (req, res, next) 
 		query,
 		variables,
 		operationName,
-		contextValue: { req, res },
+		// context is scoped per request
+		contextValue: { req, res, cache: new Map() },
 	} as GraphQLParams;
 
 	return next();

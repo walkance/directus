@@ -1,48 +1,78 @@
 import type { Accountability } from '@directus/types';
 import type { Knex } from 'knex';
 import { beforeEach, expect, test, vi } from 'vitest';
-import { _fetchGlobalAccess as fetchGlobalAccess } from './fetch-global-access.js';
-import { fetchGlobalAccessForRoles } from './lib/fetch-global-access-for-roles.js';
-import { fetchGlobalAccessForUser } from './lib/fetch-global-access-for-user.js';
 
-let knex: Knex;
+const mockGet = vi.fn();
+const mockSet = vi.fn();
 
-vi.mock('./lib/fetch-global-access-for-roles.js');
-vi.mock('./lib/fetch-global-access-for-user.js');
+vi.mock('../../cache.js', () => ({
+	useCache: () => ({
+		get: mockGet,
+		set: mockSet,
+	}),
+}));
+
+const fetchGlobalAccessForRoles = vi.fn();
+const fetchGlobalAccessForUser = vi.fn();
+
+vi.mock('@directus/utils/node', () => ({
+	fetchGlobalAccessForRoles: (...args: unknown[]) => fetchGlobalAccessForRoles(...args),
+	fetchGlobalAccessForUser: (...args: unknown[]) => fetchGlobalAccessForUser(...args),
+}));
+
+const { fetchGlobalAccess } = await import('./fetch-global-access.js');
+
+const knex = {} as Knex;
+
+/** Cache keys used by the outer `fetchGlobalAccess` wrapper, ignoring the per-role/per-user ones */
+function globalAccessKeys() {
+	return mockGet.mock.calls
+		.map(([key]) => key as string)
+		.filter((key) => key.startsWith('global-access-') && !/^global-access-(roles|user)-/.test(key));
+}
 
 beforeEach(() => {
 	vi.clearAllMocks();
-
-	knex = {} as unknown as Knex;
+	mockGet.mockResolvedValue(undefined);
+	fetchGlobalAccessForRoles.mockResolvedValue({ app: false, admin: false });
+	fetchGlobalAccessForUser.mockResolvedValue({ app: false, admin: false });
 });
 
-test('Returns result from access for roles when no user is passed', async () => {
-	const mockRolesAccess = { app: true, admin: true };
-	vi.mocked(fetchGlobalAccessForRoles).mockResolvedValue(mockRolesAccess);
+test('uses a different cache key per accountability IP', async () => {
+	const accountability: Pick<Accountability, 'user' | 'roles' | 'ip'> = {
+		user: 'user-a',
+		roles: ['role-a'],
+		ip: '10.0.0.1',
+	};
 
-	const res = await fetchGlobalAccess({} as Accountability, knex);
+	await fetchGlobalAccess(accountability, { knex });
+	await fetchGlobalAccess({ ...accountability, ip: '192.168.0.1' }, { knex });
 
-	expect(res).toEqual(mockRolesAccess);
+	const [allowedKey, deniedKey] = globalAccessKeys();
+
+	expect(allowedKey).toBeDefined();
+	expect(allowedKey).not.toBe(deniedKey);
 });
 
-test('Returns highest result if user is passed', async () => {
-	const mockRolesAccess = { app: true, admin: true };
-	const mockUserAccess = { app: false, admin: false };
-	vi.mocked(fetchGlobalAccessForRoles).mockResolvedValue(mockRolesAccess);
-	vi.mocked(fetchGlobalAccessForUser).mockResolvedValue(mockUserAccess);
+test('reuses the cache key for the same accountability IP', async () => {
+	const accountability: Pick<Accountability, 'user' | 'roles' | 'ip'> = {
+		user: 'user-a',
+		roles: ['role-a'],
+		ip: '10.0.0.1',
+	};
 
-	const res = await fetchGlobalAccess({ user: 'user', roles: [] }, knex);
+	await fetchGlobalAccess(accountability, { knex });
+	await fetchGlobalAccess({ ...accountability }, { knex });
 
-	expect(res).toEqual({ app: true, admin: true });
+	const [firstKey, secondKey] = globalAccessKeys();
+
+	expect(firstKey).toBeDefined();
+	expect(firstKey).toBe(secondKey);
 });
 
-test('Combines result of role and user', async () => {
-	const mockRolesAccess = { app: false, admin: true };
-	const mockUserAccess = { app: true, admin: false };
-	vi.mocked(fetchGlobalAccessForRoles).mockResolvedValue(mockRolesAccess);
-	vi.mocked(fetchGlobalAccessForUser).mockResolvedValue(mockUserAccess);
+test('passes the accountability IP through to the per-role and per-user lookups', async () => {
+	await fetchGlobalAccess({ user: 'user-a', roles: ['role-a'], ip: '10.0.0.1' }, { knex });
 
-	const res = await fetchGlobalAccess({ user: 'user', roles: [] }, knex);
-
-	expect(res).toEqual({ app: true, admin: true });
+	expect(fetchGlobalAccessForRoles).toHaveBeenCalledWith(['role-a'], { knex, ip: '10.0.0.1' });
+	expect(fetchGlobalAccessForUser).toHaveBeenCalledWith('user-a', { knex, ip: '10.0.0.1' });
 });

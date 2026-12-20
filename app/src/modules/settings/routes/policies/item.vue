@@ -1,43 +1,67 @@
 <script setup lang="ts">
-import { useEditsGuard } from '@/composables/use-edits-guard';
-import { useItem } from '@/composables/use-item';
-import { useShortcut } from '@/composables/use-shortcut';
-import { useUserStore } from '@/stores/user';
-import RevisionsDrawerDetail from '@/views/private/components/revisions-drawer-detail.vue';
-import SaveOptions from '@/views/private/components/save-options.vue';
+import { useShortcut } from '@directus/composables';
 import { Policy } from '@directus/types';
 import { ref, toRefs } from 'vue';
-import { useI18n } from 'vue-i18n';
 import { useRouter } from 'vue-router';
 import SettingsNavigation from '../../components/navigation.vue';
+import { getSystemPermissionChanges } from './get-system-permission-changes';
+import PolicyInfoSidebarDetail from './policy-info-sidebar-detail.vue';
+import PublicPolicyNotice from './public-policy-notice.vue';
+import SystemPermissionsDialog from './system-permissions-dialog.vue';
+import { useIsAttachedToPublicRole } from './use-is-attached-to-public-role';
+import { useSystemPermissionsGuard } from './use-system-permissions-guard';
+import VButton from '@/components/v-button.vue';
+import VCardActions from '@/components/v-card-actions.vue';
+import VCardText from '@/components/v-card-text.vue';
+import VCardTitle from '@/components/v-card-title.vue';
+import VCard from '@/components/v-card.vue';
+import VDialog from '@/components/v-dialog.vue';
+import VForm from '@/components/v-form/v-form.vue';
+import { useEditsGuard } from '@/composables/use-edits-guard';
+import { useItem } from '@/composables/use-item';
+import { useUserStore } from '@/stores/user';
+import { PrivateViewHeaderBarActionButton } from '@/views/private';
+import { PrivateView } from '@/views/private';
+import RevisionsSidebarDetail from '@/views/private/components/revisions-sidebar-detail.vue';
+import SaveOptions from '@/views/private/components/save-options.vue';
 
 const props = defineProps<{
 	primaryKey: string;
 	permissionKey?: string;
 }>();
 
-const { t } = useI18n();
-
 const router = useRouter();
 
 const userStore = useUserStore();
 const { primaryKey } = toRefs(props);
 
-const revisionsDrawerDetailRef = ref<InstanceType<typeof RevisionsDrawerDetail> | null>(null);
+const revisionsSidebarDetailRef = ref<InstanceType<typeof RevisionsSidebarDetail> | null>(null);
 
 const { edits, hasEdits, item, saving, loading, save, remove, deleting, validationErrors } = useItem<Policy>(
 	ref('directus_policies'),
 	primaryKey,
 );
 
+const isAttachedToPublicRole = useIsAttachedToPublicRole(primaryKey);
+
+const {
+	confirmSystemPermissions,
+	changes: systemPermissionChanges,
+	guardSave,
+	confirmSave,
+} = useSystemPermissionsGuard(
+	() => (isAttachedToPublicRole.value !== false ? getSystemPermissionChanges(edits.value.permissions) : []),
+	saving,
+);
+
 const confirmDelete = ref(false);
 
 useShortcut('meta+s', () => {
-	if (hasEdits.value) saveAndStay();
+	if (hasEdits.value) guardSave(saveAndStay);
 });
 
 useShortcut('meta+shift+s', () => {
-	if (hasEdits.value) saveAndAddNew();
+	if (hasEdits.value) guardSave(saveAndAddNew);
 });
 
 const { confirmLeave, leaveTo } = useEditsGuard(hasEdits);
@@ -52,7 +76,7 @@ const { confirmLeave, leaveTo } = useEditsGuard(hasEdits);
 async function saveAndStay() {
 	try {
 		await save();
-		revisionsDrawerDetailRef.value?.refresh?.();
+		revisionsSidebarDetailRef.value?.refresh?.();
 		await userStore.hydrate();
 	} catch {
 		// 'save' shows unexpected error dialog
@@ -63,7 +87,7 @@ async function saveAndAddNew() {
 	try {
 		await save();
 		await userStore.hydrate();
-		router.push(`/settings/policies/+`);
+		router.push({ name: 'settings-add-new-policy' });
 	} catch {
 		// `save` shows unexpected error dialog
 	}
@@ -73,17 +97,19 @@ async function saveAndQuit() {
 	try {
 		await save();
 		await userStore.hydrate();
-		router.push(`/settings/policies`);
+		router.push({ name: 'settings-policies-collection' });
 	} catch {
 		// 'save' shows unexpected error dialog
 	}
 }
 
 async function deleteAndQuit() {
+	if (deleting.value) return;
+
 	try {
 		await remove();
 		edits.value = {};
-		router.replace(`/settings/policies`);
+		router.replace({ name: 'settings-policies-collection' });
 	} catch {
 		// 'remove' shows unexpected error dialog
 	}
@@ -103,66 +129,66 @@ function discardAndStay() {
 </script>
 
 <template>
-	<private-view :title="loading ? t('loading') : t('editing_policy', { policy: item && item.name })">
-		<template #headline>
-			<v-breadcrumb :items="[{ name: t('settings_permissions'), to: '/settings/policies' }]" />
-		</template>
-		<template #title-outer:prepend>
-			<v-button class="header-icon" rounded icon exact :to="`/settings/policies/`">
-				<v-icon name="arrow_back" />
-			</v-button>
-		</template>
+	<PrivateView
+		:title="loading ? $t('loading') : $t('editing_policy', { policy: item && item.name })"
+		show-back
+		back-to="/settings/policies"
+	>
 		<template #actions>
-			<v-dialog v-model="confirmDelete" @esc="confirmDelete = false">
+			<VDialog v-model="confirmDelete" @esc="confirmDelete = false" @apply="deleteAndQuit">
 				<template #activator="{ on }">
-					<v-button
-						v-tooltip.bottom="t('delete_label')"
-						rounded
-						icon
-						class="action-delete"
-						secondary
+					<PrivateViewHeaderBarActionButton
+						v-tooltip.bottom="$t('delete_label')"
+						kind="danger"
+						variant="ghost"
 						:disabled="item === null"
+						icon="delete"
 						@click="on"
-					>
-						<v-icon name="delete" />
-					</v-button>
+					/>
 				</template>
 
-				<v-card>
-					<v-card-title>{{ t('delete_are_you_sure') }}</v-card-title>
+				<VCard>
+					<VCardTitle>{{ $t('delete_are_you_sure') }}</VCardTitle>
 
-					<v-card-actions>
-						<v-button secondary @click="confirmDelete = false">
-							{{ t('cancel') }}
-						</v-button>
-						<v-button kind="danger" :loading="deleting" @click="deleteAndQuit">
-							{{ t('delete_label') }}
-						</v-button>
-					</v-card-actions>
-				</v-card>
-			</v-dialog>
+					<VCardActions>
+						<VButton secondary @click="confirmDelete = false">
+							{{ $t('cancel') }}
+						</VButton>
+						<VButton kind="danger" :loading="deleting" @click="deleteAndQuit">
+							{{ $t('delete_label') }}
+						</VButton>
+					</VCardActions>
+				</VCard>
+			</VDialog>
+		</template>
 
-			<v-button rounded icon :tooltip="t('save')" :loading="saving" :disabled="!hasEdits" @click="saveAndQuit">
-				<v-icon name="check" />
-
-				<template #append-outer>
-					<save-options
-						v-if="hasEdits"
-						:disabled-options="['save-as-copy']"
-						@save-and-stay="saveAndStay"
-						@save-and-add-new="saveAndAddNew"
+		<template #actions:primary>
+			<PrivateViewHeaderBarActionButton
+				:label="$t('save')"
+				icon="check"
+				:loading="saving"
+				:disabled="!hasEdits"
+				@click="guardSave(saveAndQuit)"
+			>
+				<template #split-menu>
+					<SaveOptions
+						:disabled-options="['save-and-quit', 'save-as-copy']"
+						@save-and-stay="guardSave(saveAndStay)"
+						@save-and-add-new="guardSave(saveAndAddNew)"
 						@discard-and-stay="discardAndStay"
 					/>
 				</template>
-			</v-button>
+			</PrivateViewHeaderBarActionButton>
 		</template>
 
 		<template #navigation>
-			<settings-navigation />
+			<SettingsNavigation />
 		</template>
 
 		<div class="content">
-			<v-form
+			<PublicPolicyNotice v-if="isAttachedToPublicRole" />
+
+			<VForm
 				v-model="edits"
 				collection="directus_policies"
 				:primary-key="primaryKey"
@@ -173,26 +199,34 @@ function discardAndStay() {
 		</div>
 
 		<template #sidebar>
-			<revisions-drawer-detail
-				ref="revisionsDrawerDetailRef"
+			<PolicyInfoSidebarDetail :policy="item" />
+			<RevisionsSidebarDetail
+				ref="revisionsSidebarDetailRef"
 				collection="directus_policies"
 				:primary-key="primaryKey"
 			/>
 		</template>
 
-		<v-dialog v-model="confirmLeave" @esc="confirmLeave = false">
-			<v-card>
-				<v-card-title>{{ t('unsaved_changes') }}</v-card-title>
-				<v-card-text>{{ t('unsaved_changes_copy') }}</v-card-text>
-				<v-card-actions>
-					<v-button secondary @click="discardAndLeave">
-						{{ t('discard_changes') }}
-					</v-button>
-					<v-button @click="confirmLeave = false">{{ t('keep_editing') }}</v-button>
-				</v-card-actions>
-			</v-card>
-		</v-dialog>
-	</private-view>
+		<SystemPermissionsDialog
+			v-model="confirmSystemPermissions"
+			:changes="systemPermissionChanges"
+			:saving
+			@confirm="confirmSave"
+		/>
+
+		<VDialog v-model="confirmLeave" @esc="confirmLeave = false" @apply="discardAndLeave">
+			<VCard>
+				<VCardTitle>{{ $t('unsaved_changes') }}</VCardTitle>
+				<VCardText>{{ $t('unsaved_changes_copy') }}</VCardText>
+				<VCardActions>
+					<VButton secondary @click="discardAndLeave">
+						{{ $t('discard_changes') }}
+					</VButton>
+					<VButton @click="confirmLeave = false">{{ $t('keep_editing') }}</VButton>
+				</VCardActions>
+			</VCard>
+		</VDialog>
+	</PrivateView>
 </template>
 
 <style lang="scss" scoped>
@@ -203,14 +237,9 @@ function discardAndStay() {
 	--v-button-color-hover: var(--theme--primary);
 }
 
-.action-delete {
-	--v-button-background-color-hover: var(--theme--danger) !important;
-	--v-button-color-hover: var(--white) !important;
-}
-
 .content {
 	padding: var(--content-padding);
-	padding-bottom: var(--content-padding-bottom);
+	padding-block-end: var(--content-padding-bottom);
 	display: flex;
 	flex-direction: column;
 	row-gap: var(--theme--form--row-gap);
